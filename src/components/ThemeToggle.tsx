@@ -7,11 +7,11 @@ interface ThemeToggleProps {
 }
 
 export function ThemeToggle({ theme, onChange, compact = false }: ThemeToggleProps) {
-  const pad = compact ? 'px-sm py-xs' : 'px-md py-xs';
+  const pad = compact ? 'px-md py-xs' : 'px-lg py-xs';
 
   return (
     <div
-      className="inline-flex items-center p-xs rounded-full bg-surface border border-outline card-pop shrink-0"
+      className="inline-flex items-center p-xs rounded-full bg-surface mode-frame shrink-0"
       role="group"
       aria-label="Theme mode"
     >
@@ -19,7 +19,7 @@ export function ThemeToggle({ theme, onChange, compact = false }: ThemeTogglePro
         type="button"
         onClick={() => onChange('clear')}
         aria-pressed={theme === 'clear'}
-        className={`${pad} rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-120 ease-out ${
+        className={`min-h-[38px] ${pad} rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-150 ${
           theme === 'clear'
             ? 'bg-primary text-on-primary'
             : 'text-on-surface-variant hover:text-on-surface'
@@ -31,7 +31,7 @@ export function ThemeToggle({ theme, onChange, compact = false }: ThemeTogglePro
         type="button"
         onClick={() => onChange('genz')}
         aria-pressed={theme === 'genz'}
-        className={`${pad} rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-120 ease-out ${
+        className={`min-h-[38px] ${pad} rounded-full font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-150 ${
           theme === 'genz'
             ? 'bg-primary text-on-primary'
             : 'text-on-surface-variant hover:text-on-surface'

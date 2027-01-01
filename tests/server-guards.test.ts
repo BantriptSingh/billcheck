@@ -5,10 +5,13 @@ import { FileValidationError, validateInvoiceBuffer } from '../server/fileValida
 import {
   assertInvoiceMutable,
   assertSendBackAllowed,
+  buildUploadCheckLockKey,
+  createUploadCheckCoordinator,
   isInvoiceCheckingStuck,
   CHECKING_STUCK_MS,
   createInMemoryIdempotencyStore,
 } from '../server/guards';
+import { assertValidCompanyStoragePath } from '../server/fileValidation';
 
 getIsolatedTestDbConfig();
 
@@ -82,7 +85,53 @@ async function run() {
     'vercel.json must rewrite /api/(.*) to /api/index'
   );
 
-  console.log('ALL SERVER GUARD TESTS PASSED (8/8)');
+  // 9. Double-tap upload / repeated storagePath creates only ONE invoice and uses AI quota ONCE
+  const coordinator = createUploadCheckCoordinator();
+  let aiCalls = 0;
+  let invoicesCreated = 0;
+  const storagePath = 'companies/co-a/invoices/up-1/bill.jpg';
+  const lockA = buildUploadCheckLockKey(storagePath, 'req-1');
+  const lockSameFileDifferentKey = buildUploadCheckLockKey(storagePath, 'req-2');
+  assert.equal(
+    lockA.storageLockKey,
+    lockSameFileDifferentKey.storageLockKey,
+    'Same storagePath must share the same upload lock even with a different request key'
+  );
+  assert.notEqual(lockA.requestLockKey, lockSameFileDifferentKey.requestLockKey);
+
+  const checkAttempt = async (reqKey: string) =>
+    coordinator.acquireAndRun(storagePath, reqKey, async () => {
+      aiCalls += 1;
+      invoicesCreated += 1;
+      return { invoiceId: `inv-${invoicesCreated}` };
+    });
+
+  const [r1, r2, r3] = await Promise.all([
+    checkAttempt('req-1'),
+    checkAttempt('req-1'),
+    checkAttempt('req-2'),
+  ]);
+  assert.equal(invoicesCreated, 1, 'Double tap and repeated storagePath must only create one invoice');
+  assert.equal(aiCalls, 1, 'AI limit / Gemini call must only happen once per uploaded file');
+  assert.equal(r1.invoiceId, r2.invoiceId);
+  assert.equal(r1.invoiceId, r3.invoiceId);
+
+  // 10. Company A vs Company B storagePath isolation
+  assert.doesNotThrow(() =>
+    assertValidCompanyStoragePath('co-a', 'companies/co-a/invoices/up-1/bill.jpg')
+  );
+  assert.throws(
+    () => assertValidCompanyStoragePath('co-a', 'companies/co-b/invoices/up-1/bill.jpg'),
+    (err: unknown) => err instanceof FileValidationError && err.statusCode === 403,
+    'Company A must never access Company B invoice files'
+  );
+  assert.throws(
+    () => assertValidCompanyStoragePath('co-a', 'companies/co-a/../co-b/invoices/up-1/bill.jpg'),
+    FileValidationError,
+    'Path traversal between companies must be rejected'
+  );
+
+  console.log('ALL SERVER GUARD TESTS PASSED (10/10)');
 }
 
 run().catch((err) => {

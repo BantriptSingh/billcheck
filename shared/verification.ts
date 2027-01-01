@@ -500,7 +500,8 @@ export function findDuplicateMatches(
   const matches: DuplicateMatch[] = [];
   for (const inv of existingInvoices) {
     if (candidate.currentInvoiceId && inv.id === candidate.currentInvoiceId) continue;
-    if (inv.archived) continue;
+    // Approved invoices ALWAYS count in duplicate checks, even if archived
+    if (inv.archived && inv.status !== 'approved') continue;
     // Corrected invoice is accepted after a previous copy was sent back
     if (inv.status === 'sent_back') continue;
 

@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
+import { Camera, FileText, Image as ImageIcon, X } from 'lucide-react';
 import type { SourceType, ThemeMode } from '../types/invoice';
 
 interface UploadInvoiceModalProps {
@@ -10,7 +11,6 @@ interface UploadInvoiceModalProps {
 
 export function UploadInvoiceModal({
   open,
-  theme,
   onClose,
   onUploadFile,
 }: UploadInvoiceModalProps) {
@@ -18,9 +18,16 @@ export function UploadInvoiceModal({
   const photoInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
-  const isGenZ = theme === 'genz';
+  if (!open) return null;
 
   const handleSelected = (files: FileList | null, sourceType: SourceType) => {
     const file = files?.[0];
@@ -29,9 +36,9 @@ export function UploadInvoiceModal({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-end md:items-center justify-center">
+    <div className="fixed inset-0 z-40 flex items-end md:flex-row md:justify-end">
       <div
-        className="fixed inset-0 bg-primary/40 animate-fade-in"
+        className="fixed inset-0 bg-on-background/40 animate-fade-in"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -39,28 +46,25 @@ export function UploadInvoiceModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="upload-title"
-        className="relative z-40 w-full md:max-w-[28rem] bg-surface border-t-2 md:border border-outline rounded-t-xl md:rounded-lg p-lg md:p-xl flex flex-col gap-lg card-pop animate-sheet-up md:animate-fade-in"
+        className="relative z-50 w-full md:w-[420px] md:h-full bg-surface border-t-2 md:border-t-0 md:border-l-2 border-outline rounded-t-xl md:rounded-none p-lg md:p-xl flex flex-col gap-lg animate-sheet-up md:animate-panel-in"
       >
         <div className="flex items-center justify-between gap-md">
           <h2
             id="upload-title"
             className="font-headline text-headline-lg-mobile md:text-title-lg text-on-surface"
           >
-            {isGenZ ? 'Add a bill' : 'Add invoice'}
+            Add invoice
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-surface text-on-surface border border-outline-subtle hover:bg-surface-container transition-colors shrink-0"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-full border border-outline-subtle text-on-surface hover:bg-surface-container shrink-0"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              close
-            </span>
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Hidden real file inputs */}
         <input
           ref={cameraInputRef}
           type="file"
@@ -94,45 +98,36 @@ export function UploadInvoiceModal({
         />
 
         <div className="flex flex-col gap-md">
-          {/* Phone only: Take a photo */}
           <button
             type="button"
             onClick={() => cameraInputRef.current?.click()}
-            className="md:hidden w-full inline-flex items-center justify-start gap-md min-h-[56px] px-lg py-md rounded-lg bg-primary text-on-primary font-label text-label-lg hover:opacity-90 transition-opacity btn-pop"
+            className="md:hidden w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              photo_camera
-            </span>
+            <Camera className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>Take a photo</span>
           </button>
 
-          {/* Choose a photo */}
           <button
             type="button"
             onClick={() => photoInputRef.current?.click()}
-            className="w-full inline-flex items-center justify-start gap-md min-h-[56px] px-lg py-md rounded-lg bg-surface text-on-surface border border-outline md:bg-primary md:text-on-primary md:border-transparent font-label text-label-lg hover:bg-surface-container md:hover:bg-primary md:hover:opacity-90 transition-colors btn-pop"
+            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame md:bg-primary md:text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              photo_library
-            </span>
+            <ImageIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>Choose a photo</span>
           </button>
 
-          {/* Upload a PDF */}
           <button
             type="button"
             onClick={() => pdfInputRef.current?.click()}
-            className="w-full inline-flex items-center justify-start gap-md min-h-[56px] px-lg py-md rounded-lg bg-surface text-on-surface border border-outline font-label text-label-lg hover:bg-surface-container transition-colors"
+            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame font-label text-label-lg hover:bg-surface-container"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              picture_as_pdf
-            </span>
+            <FileText className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>Upload a PDF</span>
           </button>
         </div>
 
         <p className="font-body text-label-sm text-on-surface-variant">
-          For best results, keep the whole bill flat and well lit. Files up to 10 MB are supported.
+          Keep the whole bill flat and well lit. Photos and PDFs up to 10 MB (up to 5 pages) are supported.
         </p>
       </section>
     </div>

@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Plus, X } from 'lucide-react';
 import type { InvoiceRecord } from '../types/invoice';
 import { paiseToRupeesString, rupeesToPaise } from '../lib/verification';
 
@@ -67,6 +68,15 @@ export function AddOrderModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const updateItem = (idx: number, patch: Partial<DraftOrderItem>) => {
@@ -132,9 +142,9 @@ export function AddOrderModal({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-end md:items-center justify-center">
+    <div className="fixed inset-0 z-40 flex items-end md:flex-row md:justify-end">
       <div
-        className="fixed inset-0 bg-primary/40 animate-fade-in"
+        className="fixed inset-0 bg-on-background/40 animate-fade-in"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -142,7 +152,7 @@ export function AddOrderModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-order-title"
-        className="relative z-50 w-full md:max-w-[36rem] max-h-[90vh] overflow-y-auto bg-surface border-t-2 md:border border-outline rounded-t-xl md:rounded-lg p-lg md:p-xl flex flex-col gap-md card-pop animate-sheet-up md:animate-fade-in"
+        className="relative z-50 w-full md:w-[480px] md:h-full max-h-[92vh] md:max-h-full overflow-y-auto bg-surface border-t-2 md:border-t-0 md:border-l-2 border-outline rounded-t-xl md:rounded-none p-lg md:p-xl flex flex-col gap-md animate-sheet-up md:animate-panel-in"
       >
         <div className="flex items-center justify-between gap-md">
           <h2 id="add-order-title" className="font-headline text-title-lg text-on-surface">
@@ -152,16 +162,14 @@ export function AddOrderModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-surface text-on-surface border border-outline-subtle hover:bg-surface-container shrink-0"
+            className="inline-flex items-center justify-center w-11 h-11 rounded-full border border-outline-subtle text-on-surface hover:bg-surface-container shrink-0"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              close
-            </span>
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         <p className="font-body text-body-md text-on-surface-variant">
-          For {invoice.supplierName || 'this supplier'}. The server will save the order and delivery, then re-check this invoice.
+          For {invoice.supplierName || 'this supplier'}. The server saves the order and delivery, then re-checks this invoice.
         </p>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-md">
@@ -175,16 +183,13 @@ export function AddOrderModal({
               value={poNumber}
               onChange={(e) => setPoNumber(e.target.value)}
               placeholder="Order number on your PO"
-              className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
+              className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background"
             />
           </div>
 
-          <div className="flex flex-col gap-md">
+          <div className="flex flex-col divide-y divide-outline-subtle border-t border-outline-subtle">
             {items.map((item, idx) => (
-              <div
-                key={item.itemId}
-                className="border border-outline-subtle rounded-md p-md flex flex-col gap-sm bg-background/40"
-              >
+              <div key={item.itemId} className="py-md flex flex-col gap-sm">
                 <div className="flex items-center justify-between gap-sm">
                   <span className="font-label text-label-sm text-on-surface">
                     Item {idx + 1}
@@ -193,7 +198,7 @@ export function AddOrderModal({
                     <button
                       type="button"
                       onClick={() => removeRow(idx)}
-                      className="font-label text-label-sm text-status-serious underline underline-offset-4"
+                      className="min-h-[44px] font-label text-label-sm text-status-serious underline underline-offset-4"
                     >
                       Remove
                     </button>
@@ -207,7 +212,7 @@ export function AddOrderModal({
                   value={item.description}
                   onChange={(e) => updateItem(idx, { description: e.target.value })}
                   placeholder="Item name"
-                  className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
+                  className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background"
                 />
 
                 <div className="grid grid-cols-2 gap-sm">
@@ -217,12 +222,13 @@ export function AddOrderModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min="0"
                       step="any"
                       required
                       value={item.orderedQty}
                       onChange={(e) => updateItem(idx, { orderedQty: e.target.value })}
-                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                      className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background tabular-nums"
                     />
                   </div>
 
@@ -232,11 +238,12 @@ export function AddOrderModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min="0"
                       step="any"
                       value={item.deliveredQty}
                       onChange={(e) => updateItem(idx, { deliveredQty: e.target.value })}
-                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                      className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background tabular-nums"
                     />
                   </div>
                 </div>
@@ -248,12 +255,13 @@ export function AddOrderModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min="0"
                       step="0.01"
                       required
                       value={item.unitPriceRupees}
                       onChange={(e) => updateItem(idx, { unitPriceRupees: e.target.value })}
-                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                      className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background tabular-nums"
                     />
                   </div>
 
@@ -263,29 +271,28 @@ export function AddOrderModal({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       min="0"
                       max="50"
                       step="any"
                       value={item.gstRate}
                       onChange={(e) => updateItem(idx, { gstRate: e.target.value })}
-                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                      className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background tabular-nums"
                     />
                   </div>
                 </div>
               </div>
             ))}
-
-            <button
-              type="button"
-              onClick={addRow}
-              className="self-start inline-flex items-center gap-xs font-label text-label-sm text-on-surface underline underline-offset-4"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                add
-              </span>
-              <span>Add another item</span>
-            </button>
           </div>
+
+          <button
+            type="button"
+            onClick={addRow}
+            className="self-start min-h-[44px] inline-flex items-center gap-xs font-label text-label-sm text-on-surface underline underline-offset-4"
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Add another item</span>
+          </button>
 
           {error && (
             <p role="alert" className="font-body text-label-sm text-status-serious">
@@ -293,18 +300,18 @@ export function AddOrderModal({
             </p>
           )}
 
-          <div className="flex items-center gap-md pt-xs">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-md pt-xs">
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center justify-center min-h-[48px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-60 btn-pop"
+              className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-60 btn-pop"
             >
               {saving ? 'Checking...' : 'Save and re-check'}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center justify-center min-h-[48px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-md hover:bg-surface-container"
+              className="inline-flex items-center justify-center min-h-[52px] px-lg rounded-full bg-surface text-on-surface mode-frame font-label text-label-lg hover:bg-surface-container"
             >
               Cancel
             </button>

@@ -7,6 +7,27 @@ interface InvoiceDocumentPreviewProps {
   invoice: InvoiceRecord;
 }
 
+function RubberStampOverlay({ status }: { status: InvoiceRecord['status'] }) {
+  if (status !== 'approved' && status !== 'sent_back') return null;
+  const isApproved = status === 'approved';
+  return (
+    <div
+      aria-label={isApproved ? 'Stamped Approved' : 'Stamped Sent Back'}
+      className="pointer-events-none absolute inset-0 flex items-center justify-center p-md z-10"
+    >
+      <div
+        className={`animate-rubber-stamp border-4 rounded-md px-lg py-sm font-headline text-[clamp(1.5rem,5vw,2.25rem)] tracking-[0.14em] uppercase select-none bg-[#FFFCF5]/90 ${
+          isApproved
+            ? 'border-status-ok text-status-ok'
+            : 'border-status-serious text-status-serious'
+        }`}
+      >
+        {isApproved ? 'APPROVED' : 'SENT BACK'}
+      </div>
+    </div>
+  );
+}
+
 export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps) {
   const [imageFailed, setImageFailed] = useState(false);
   const [openingFile, setOpeningFile] = useState(false);
@@ -91,22 +112,26 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
 
   if (showSessionImage) {
     return (
-      <div className="flex flex-col gap-sm">
+      <div className="relative w-full rounded-md border border-outline bg-[#FFFCF5] overflow-hidden">
         <img
           src={previewUrl}
           alt={`${invoice.supplierName || 'Supplier'} invoice`}
+          referrerPolicy="no-referrer"
           onError={() => setImageFailed(true)}
-          className="w-full rounded-md border border-outline-subtle object-contain bg-surface-container max-h-[680px]"
+          className="w-full object-contain max-h-[680px] block"
         />
+        <RubberStampOverlay status={invoice.status} />
       </div>
     );
   }
 
   return (
     <div
-      className="w-full rounded-md border border-outline-subtle bg-[#FFFCF5] text-[#222938] p-md sm:p-lg flex flex-col gap-md overflow-hidden"
-      aria-label={`${invoice.supplierName || 'Supplier'} extracted invoice details`}
+      className="relative w-full rounded-md border border-outline bg-[#FFFCF5] text-[#222938] p-md sm:p-lg flex flex-col gap-md overflow-hidden"
+      aria-label={`${invoice.supplierName || 'Supplier'} invoice paper`}
     >
+      <RubberStampOverlay status={invoice.status} />
+
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-sm border-b-2 border-[#222938] pb-md">
         <div className="flex flex-col gap-xs min-w-0">
           <span className="font-headline text-title-md text-[#222938] break-words">
@@ -212,7 +237,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
       </div>
 
       {(invoice.bankName || invoice.bankAccountLast4) && (
-        <div className="p-sm rounded-sm border border-[#D7CCB4] bg-[#F7F2E4] text-label-sm text-[#222938] break-words">
+        <div className="pt-sm border-t border-[#D7CCB4] text-label-sm text-[#222938] break-words">
           Bank: {invoice.bankName || 'Account'}
           {invoice.bankAccountLast4 ? ` •••• ${invoice.bankAccountLast4}` : ''}
           {invoice.bankIfsc ? ` · ${invoice.bankIfsc}` : ''}
@@ -220,12 +245,12 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
       )}
 
       {invoice.storagePath && (
-        <div className="flex flex-col gap-xs">
+        <div className="flex flex-col gap-xs pt-xs">
           <button
             type="button"
             disabled={openingFile}
             onClick={() => void handleOpenOriginal()}
-            className="text-label-sm font-label text-[#26324A] underline underline-offset-4 self-start disabled:opacity-60"
+            className="min-h-[44px] text-label-sm font-label text-[#26324A] underline underline-offset-4 self-start disabled:opacity-60"
           >
             {openingFile
               ? 'Loading file...'

@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  ArrowLeft,
+  BarChart3,
+  Building2,
+  ReceiptText,
+  UserCircle2,
+  Wallet,
+} from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
 import { apiRequest } from './lib/apiClient';
 import { uploadInvoiceToStorage } from './lib/storageUpload';
@@ -28,17 +36,34 @@ import type {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingScreen } from './components/LandingScreen';
 import { OnboardingScreen } from './components/OnboardingScreen';
-import { ThemeToggle } from './components/ThemeToggle';
 import { InvoicesScreen } from './components/InvoicesScreen';
 import { CheckingScreen } from './components/CheckingScreen';
-import { InvoiceResultScreen } from './components/InvoiceResultScreen';
 import { SendBackPanel } from './components/SendBackPanel';
-import { SummaryScreen } from './components/SummaryScreen';
-import { TeamScreen } from './components/TeamScreen';
-import { SettingsScreen } from './components/SettingsScreen';
 import { PhotoNotReadableScreen } from './components/PhotoNotReadableScreen';
 import { UploadInvoiceModal } from './components/UploadInvoiceModal';
 import { AddOrderModal } from './components/AddOrderModal';
+import { ProfileMenuSheet } from './components/ProfileMenuSheet';
+import { OfflineBanner } from './components/OfflineBanner';
+import { TabSkeleton, WorkspaceSkeleton } from './components/Skeletons';
+
+const InvoiceResultScreen = lazy(() =>
+  import('./components/InvoiceResultScreen').then((m) => ({ default: m.InvoiceResultScreen }))
+);
+const PaymentsScreen = lazy(() =>
+  import('./components/PaymentsScreen').then((m) => ({ default: m.PaymentsScreen }))
+);
+const SuppliersScreen = lazy(() =>
+  import('./components/SuppliersScreen').then((m) => ({ default: m.SuppliersScreen }))
+);
+const SummaryScreen = lazy(() =>
+  import('./components/SummaryScreen').then((m) => ({ default: m.SummaryScreen }))
+);
+const TeamScreen = lazy(() =>
+  import('./components/TeamScreen').then((m) => ({ default: m.TeamScreen }))
+);
+const SettingsScreen = lazy(() =>
+  import('./components/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+);
 
 const INITIAL_CHECKING_STEPS: CheckingStepRecord[] = [
   { id: 'upload', label: 'Upload file safely', state: 'running' },
@@ -47,6 +72,12 @@ const INITIAL_CHECKING_STEPS: CheckingStepRecord[] = [
   { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
   { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
 ];
+
+type PrimaryTab = 'invoices' | 'payments' | 'suppliers' | 'summary';
+
+function isPrimaryTab(s: ScreenName): s is PrimaryTab {
+  return s === 'invoices' || s === 'payments' || s === 'suppliers' || s === 'summary';
+}
 
 function makeRequestKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -92,6 +123,7 @@ function BillCheckApp() {
 
   const [theme, setTheme] = useState<ThemeMode>('clear');
   const [screen, setScreen] = useState<ScreenName>('invoices');
+  const [lastPrimaryTab, setLastPrimaryTab] = useState<PrimaryTab>('invoices');
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [nextInvoicesCursor, setNextInvoicesCursor] = useState<string | null>(null);
@@ -99,7 +131,7 @@ function BillCheckApp() {
   const [loadingMoreInvoices, setLoadingMoreInvoices] = useState(false);
   const [, setOrders] = useState<OrderV2[]>([]);
   const [, setDeliveries] = useState<OrderDeliveryV2[]>([]);
-  const [, setSuppliers] = useState<SupplierV2[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierV2[]>([]);
   const [members, setMembers] = useState<CompanyMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [pendingUserInvites, setPendingUserInvites] = useState<TeamInvite[]>([]);
@@ -109,6 +141,7 @@ function BillCheckApp() {
   const [sendBackInvoice, setSendBackInvoice] = useState<InvoiceRecord | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAddOrderModal, setShowAddOrderModal] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const [checkingSteps, setCheckingSteps] = useState<CheckingStepRecord[]>(INITIAL_CHECKING_STEPS);
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -116,6 +149,14 @@ function BillCheckApp() {
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const uploadInFlightRef = useRef(false);
+  const hasOpenSheetRef = useRef(false);
+
+  useEffect(() => {
+    hasOpenSheetRef.current = Boolean(
+      showProfileMenu || showUploadModal || showAddOrderModal || sendBackInvoice
+    );
+  }, [showProfileMenu, showUploadModal, showAddOrderModal, sendBackInvoice]);
 
   useEffect(() => {
     return () => {
@@ -125,7 +166,109 @@ function BillCheckApp() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('theme-genz', theme === 'genz');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'genz' ? '#F7F0E4' : '#EBDCBD');
+    }
   }, [theme]);
+
+  const navigateTo = useCallback(
+    (next: ScreenName, invoiceId?: string | null) => {
+      if (isPrimaryTab(next)) {
+        setLastPrimaryTab(next);
+      }
+      if (invoiceId !== undefined) {
+        setSelectedInvoiceId(invoiceId);
+      }
+      setScreen(next);
+      try {
+        window.history.pushState(
+          { billcheck: true, screen: next, invoiceId: invoiceId ?? null },
+          ''
+        );
+      } catch {
+        // ignore sandboxed history errors
+      }
+    },
+    []
+  );
+
+  // Support browser Back button for closing sheets and stepping back across screens
+  useEffect(() => {
+    try {
+      if (!window.history.state?.billcheck) {
+        window.history.replaceState({ billcheck: true, screen: 'invoices', invoiceId: null }, '');
+      }
+    } catch {
+      // ignore
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      if (hasOpenSheetRef.current) {
+        setShowProfileMenu(false);
+        setShowUploadModal(false);
+        setShowAddOrderModal(false);
+        setSendBackInvoice(null);
+        return;
+      }
+
+      const state = event.state as {
+        billcheck?: boolean;
+        screen?: ScreenName;
+        invoiceId?: string | null;
+      } | null;
+
+      if (state?.billcheck && state.screen) {
+        if (state.screen === 'checking') {
+          setScreen('invoices');
+          return;
+        }
+        setScreen(state.screen);
+        if (isPrimaryTab(state.screen)) {
+          setLastPrimaryTab(state.screen);
+        }
+        if (state.invoiceId !== undefined) {
+          setSelectedInvoiceId(state.invoiceId);
+        }
+      } else {
+        setScreen('invoices');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const pushSheetHistory = useCallback(() => {
+    try {
+      window.history.pushState({ billcheck: true, sheet: true, screen }, '');
+    } catch {
+      // ignore
+    }
+  }, [screen]);
+
+  const openProfileMenu = useCallback(() => {
+    setShowProfileMenu(true);
+    pushSheetHistory();
+  }, [pushSheetHistory]);
+
+  const openUploadModal = useCallback(() => {
+    setShowUploadModal(true);
+    pushSheetHistory();
+  }, [pushSheetHistory]);
+
+  const openAddOrderModal = useCallback(() => {
+    setShowAddOrderModal(true);
+    pushSheetHistory();
+  }, [pushSheetHistory]);
+
+  const openSendBackSheet = useCallback(
+    (inv: InvoiceRecord) => {
+      setSendBackInvoice(inv);
+      pushSheetHistory();
+    },
+    [pushSheetHistory]
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -133,9 +276,11 @@ function BillCheckApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const hydrateWorkspace = useCallback(async (user: User) => {
-    setLoadingWorkspace(true);
-    setWorkspaceError(null);
+  const hydrateWorkspace = useCallback(async (user: User, silent = false) => {
+    if (!silent) {
+      setLoadingWorkspace(true);
+      setWorkspaceError(null);
+    }
     try {
       const email = user.email || '';
       const existingProfile = await loadUserProfile(user.uid);
@@ -177,9 +322,13 @@ function BillCheckApp() {
       setInvites(ws.invites);
       setPendingUserInvites([]);
     } catch {
-      setWorkspaceError('Could not load your company workspace. Please refresh and try again.');
+      if (!silent) {
+        setWorkspaceError('Could not load your company workspace. Please refresh and try again.');
+      }
     } finally {
-      setLoadingWorkspace(false);
+      if (!silent) {
+        setLoadingWorkspace(false);
+      }
     }
   }, []);
 
@@ -203,6 +352,10 @@ function BillCheckApp() {
         setPendingUserInvites([]);
         setSessionPreviews({});
         setSelectedInvoiceId(null);
+        setShowProfileMenu(false);
+        setShowUploadModal(false);
+        setShowAddOrderModal(false);
+        setSendBackInvoice(null);
         setScreen('invoices');
       }
     });
@@ -268,7 +421,7 @@ function BillCheckApp() {
     setDeliveries([]);
     setSuppliers([]);
     setInvites([]);
-    setScreen('invoices');
+    navigateTo('invoices', null);
   };
 
   const handleAcceptInvite = async (invite: TeamInvite) => {
@@ -278,7 +431,7 @@ function BillCheckApp() {
       body: { inviteId: invite.id },
     });
     await hydrateWorkspace(fbUser);
-    setScreen('invoices');
+    navigateTo('invoices', null);
     showToast(`Joined ${invite.companyName}`);
   };
 
@@ -341,7 +494,8 @@ function BillCheckApp() {
   };
 
   const handleUploadFile = async (file: File, sourceType: SourceType) => {
-    if (!fbUser || !company) return;
+    if (!fbUser || !company || uploadInFlightRef.current) return;
+    uploadInFlightRef.current = true;
     setShowUploadModal(false);
     setUnreadableReason(undefined);
     setCheckError(null);
@@ -349,9 +503,10 @@ function BillCheckApp() {
     setCheckingSteps(INITIAL_CHECKING_STEPS);
     setScreen('checking');
 
+    const checkRequestKey = makeRequestKey();
     let previewObjectUrl = '';
     try {
-      // 1. Shrink photo (max 2500px) and upload using a server-issued short-lived signed upload URL
+      // 1. Shrink photo (max 2500px) and upload via server-issued short-lived signed URL
       const uploaded = await uploadInvoiceToStorage(company.id, file);
       previewObjectUrl = uploaded.previewObjectUrl;
 
@@ -363,13 +518,14 @@ function BillCheckApp() {
         { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
       ]);
 
-      // 2. Send ONLY the Storage path; the server creates the invoice ID and checks all steps
+      // 2. Send ONLY storagePath + Idempotency-Key; server guarantees 1 invoice + 1 AI call
       const payload = await apiRequest<{
         readable: boolean;
         reason?: string;
         invoice?: InvoiceRecord;
       }>('/api/invoices/check', {
         method: 'POST',
+        idempotencyKey: checkRequestKey,
         body: {
           companyId: company.id,
           storagePath: uploaded.storagePath,
@@ -380,7 +536,7 @@ function BillCheckApp() {
       if (!payload.readable) {
         if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
         setUnreadableReason(payload.reason || undefined);
-        setScreen('unreadable');
+        navigateTo('unreadable');
         return;
       }
 
@@ -388,8 +544,7 @@ function BillCheckApp() {
         const saved = payload.invoice;
         setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewObjectUrl }));
         setInvoices((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
-        setSelectedInvoiceId(saved.id);
-        setScreen('result');
+        navigateTo('result', saved.id);
         return;
       }
 
@@ -409,6 +564,8 @@ function BillCheckApp() {
           ? err.message
           : 'Could not finish checking this invoice. Please try again.'
       );
+    } finally {
+      uploadInFlightRef.current = false;
     }
   };
 
@@ -418,12 +575,23 @@ function BillCheckApp() {
       method: 'POST',
       body: { companyId: company.id, reason: reason || '' },
     });
-    if (fbUser) {
-      await hydrateWorkspace(fbUser);
-    }
-    setSelectedInvoiceId(null);
-    setScreen('invoices');
+    // Stay on Result screen so the rubber stamp lands visibly on the invoice paper (<250ms)
+    setInvoices((prev) =>
+      prev.map((item) =>
+        item.id === inv.id
+          ? {
+              ...item,
+              status: 'approved',
+              decisionReason: reason || item.decisionReason,
+              decidedAt: new Date().toISOString(),
+            }
+          : item
+      )
+    );
     showToast(`${inv.supplierName || 'Invoice'} approved`);
+    if (fbUser) {
+      void hydrateWorkspace(fbUser, true);
+    }
   };
 
   const handleCopyAndSendBack = async (inv: InvoiceRecord, emailText: string) => {
@@ -435,12 +603,23 @@ function BillCheckApp() {
         method: 'POST',
         body: { companyId: company.id, emailDraft: emailText },
       });
-      if (fbUser) {
-        await hydrateWorkspace(fbUser);
-      }
-      setSelectedInvoiceId(null);
-      setScreen('invoices');
+      // Stay on Result screen so the SENT BACK rubber stamp lands visibly on the paper (<250ms)
+      setInvoices((prev) =>
+        prev.map((item) =>
+          item.id === inv.id
+            ? {
+                ...item,
+                status: 'sent_back',
+                emailDraft: emailText,
+                decidedAt: new Date().toISOString(),
+              }
+            : item
+        )
+      );
       showToast(copied ? 'Email copied and invoice sent back' : 'Invoice sent back');
+      if (fbUser) {
+        void hydrateWorkspace(fbUser, true);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not send back invoice.');
     }
@@ -453,8 +632,7 @@ function BillCheckApp() {
       body: { companyId: company.id },
     });
     setInvoices((prev) => prev.filter((item) => item.id !== inv.id));
-    setSelectedInvoiceId(null);
-    setScreen('invoices');
+    navigateTo(lastPrimaryTab, null);
     showToast('Invoice archived');
   };
 
@@ -518,7 +696,7 @@ function BillCheckApp() {
       method: 'POST',
       body: { companyId: company.id, note },
     });
-    await hydrateWorkspace(fbUser);
+    await hydrateWorkspace(fbUser, true);
     showToast('Bank account confirmed');
   };
 
@@ -575,46 +753,48 @@ function BillCheckApp() {
   };
 
   if (!authReady || (fbUser && loadingWorkspace && !profile)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background text-on-background p-lg">
-        <p className="font-headline text-title-md text-on-surface">Loading BillCheck...</p>
-      </div>
-    );
+    return <WorkspaceSkeleton />;
   }
 
   if (!fbUser) {
     return (
-      <LandingScreen
-        theme={theme}
-        onThemeChange={handleThemeChange}
-        onContinueWithGoogle={handleGoogleSignIn}
-        signingIn={signingIn}
-        authError={authError}
-      />
+      <div className="min-h-screen flex flex-col bg-background text-on-background">
+        <OfflineBanner />
+        <LandingScreen
+          theme={theme}
+          onThemeChange={handleThemeChange}
+          onContinueWithGoogle={handleGoogleSignIn}
+          signingIn={signingIn}
+          authError={authError}
+        />
+      </div>
     );
   }
 
   if (workspaceError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background text-on-background p-lg">
-        <div className="max-w-[28rem] w-full bg-surface border border-outline rounded-lg p-xl flex flex-col gap-md">
-          <h1 className="font-headline text-title-lg text-on-surface">Could not load workspace</h1>
-          <p className="font-body text-body-md text-on-surface-variant">{workspaceError}</p>
-          <div className="flex items-center gap-md">
-            <button
-              type="button"
-              onClick={() => void hydrateWorkspace(fbUser)}
-              className="inline-flex items-center justify-center min-h-[48px] px-lg rounded-full bg-primary text-on-primary font-label text-label-md"
-            >
-              Try again
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="inline-flex items-center justify-center min-h-[48px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-md"
-            >
-              Sign out
-            </button>
+      <div className="min-h-screen flex flex-col bg-background text-on-background">
+        <OfflineBanner onRetry={() => void hydrateWorkspace(fbUser)} />
+        <div className="flex-1 flex items-center justify-center p-lg">
+          <div className="max-w-[28rem] w-full bg-surface mode-frame rounded-lg p-xl flex flex-col gap-md">
+            <h1 className="font-headline text-title-lg text-on-surface">Could not load workspace</h1>
+            <p className="font-body text-body-md text-on-surface-variant">{workspaceError}</p>
+            <div className="flex flex-wrap items-center gap-md">
+              <button
+                type="button"
+                onClick={() => void hydrateWorkspace(fbUser)}
+                className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-md btn-pop"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame font-label text-label-md"
+              >
+                Sign out
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -623,47 +803,68 @@ function BillCheckApp() {
 
   if (!company) {
     return (
-      <OnboardingScreen
-        userEmail={fbUser.email || ''}
-        theme={theme}
-        onThemeChange={handleThemeChange}
-        pendingInvites={pendingUserInvites}
-        onCreateCompany={handleCreateCompany}
-        onAcceptInvite={handleAcceptInvite}
-        onSignOut={handleSignOut}
-      />
+      <div className="min-h-screen flex flex-col bg-background text-on-background">
+        <OfflineBanner onRetry={() => void hydrateWorkspace(fbUser)} />
+        <OnboardingScreen
+          userEmail={fbUser.email || ''}
+          theme={theme}
+          onThemeChange={handleThemeChange}
+          pendingInvites={pendingUserInvites}
+          onCreateCompany={handleCreateCompany}
+          onAcceptInvite={handleAcceptInvite}
+          onSignOut={handleSignOut}
+        />
+      </div>
     );
   }
 
-  const navItems: Array<{ id: ScreenName; label: string; icon: string }> = [
-    { id: 'invoices', label: 'Invoices', icon: 'receipt_long' },
-    { id: 'summary', label: 'Summary', icon: 'bar_chart' },
-    { id: 'team', label: 'Team', icon: 'group' },
-    { id: 'settings', label: 'Settings', icon: 'settings' },
+  const navItems: Array<{
+    id: PrimaryTab;
+    label: string;
+    Icon: typeof ReceiptText;
+  }> = [
+    { id: 'invoices', label: 'Invoices', Icon: ReceiptText },
+    { id: 'payments', label: 'Payments', Icon: Wallet },
+    { id: 'suppliers', label: 'Suppliers', Icon: Building2 },
+    { id: 'summary', label: 'Summary', Icon: BarChart3 },
   ];
 
-  const isNavActive = (id: ScreenName) => {
+  const isNavActive = (id: PrimaryTab) => {
     if (id === 'invoices') {
-      return screen === 'invoices' || screen === 'checking' || screen === 'result' || screen === 'unreadable';
+      return (
+        screen === 'invoices' ||
+        screen === 'checking' ||
+        screen === 'unreadable' ||
+        (screen === 'result' && lastPrimaryTab === 'invoices')
+      );
+    }
+    if (id === 'payments' && screen === 'result' && lastPrimaryTab === 'payments') {
+      return true;
     }
     return screen === id;
   };
 
-  const showMobileBack = screen === 'result' || screen === 'unreadable';
-  const showMobileBottomNav =
-    screen === 'invoices' || screen === 'summary' || screen === 'team' || screen === 'settings';
+  const showBackButton =
+    screen === 'result' || screen === 'unreadable' || screen === 'team' || screen === 'settings';
+  const showMobileBottomNav = isPrimaryTab(screen);
+  const backTargetLabel =
+    lastPrimaryTab === 'payments'
+      ? 'Payments'
+      : lastPrimaryTab === 'suppliers'
+        ? 'Suppliers'
+        : lastPrimaryTab === 'summary'
+          ? 'Summary'
+          : 'Invoices';
 
   return (
     <div className="min-h-screen flex bg-background text-on-background">
       {/* Desktop Slim Left Navigation */}
-      <aside className="hidden md:flex w-[220px] shrink-0 min-h-screen bg-surface border-r border-outline p-lg flex-col justify-between sticky top-0 h-screen">
+      <aside className="hidden md:flex w-[224px] shrink-0 min-h-screen bg-surface border-r border-outline p-lg flex-col justify-between sticky top-0 h-screen">
         <div className="flex flex-col gap-xl min-w-0">
           <div className="flex flex-col gap-xs min-w-0">
             <button
               type="button"
-              onClick={() => {
-                setScreen('invoices');
-              }}
+              onClick={() => navigateTo('invoices', null)}
               className="text-left font-headline text-title-lg text-on-surface hover:opacity-80 transition-opacity"
             >
               BillCheck
@@ -673,67 +874,81 @@ function BillCheckApp() {
             </span>
           </div>
 
-          <nav className="flex flex-col gap-sm" aria-label="Main navigation">
-            {navItems.map((item) => {
-              const active = isNavActive(item.id);
+          <nav className="flex flex-col gap-xs" aria-label="Main navigation">
+            {navItems.map(({ id, label, Icon }) => {
+              const active = isNavActive(id);
               return (
                 <button
-                  key={item.id}
+                  key={id}
                   type="button"
-                  onClick={() => {
-                    setScreen(item.id);
-                  }}
+                  onClick={() => navigateTo(id, null)}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center gap-md px-md py-md rounded-lg font-label text-label-lg transition-colors duration-120 ease-out ${
+                  className={`w-full min-h-[48px] flex items-center gap-md px-md rounded-lg font-label text-label-lg transition-colors duration-150 ${
                     active
                       ? 'bg-primary text-on-primary'
                       : 'text-on-surface-variant hover:bg-surface-container'
                   }`}
                 >
-                  <span
-                    className={`material-symbols-outlined text-title-md ${active ? 'icon-filled' : ''}`}
-                    aria-hidden="true"
-                  >
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
+                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
                 </button>
               );
             })}
           </nav>
         </div>
+
+        <button
+          type="button"
+          onClick={openProfileMenu}
+          className="w-full min-h-[48px] flex items-center gap-sm px-md rounded-lg border border-outline-subtle text-left text-on-surface hover:bg-surface-container transition-colors"
+        >
+          <UserCircle2 className="w-5 h-5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+          <div className="flex flex-col min-w-0 flex-1">
+            <span className="font-label text-label-sm text-on-surface truncate">
+              Account & team
+            </span>
+            <span className="font-body text-[12px] text-on-surface-variant truncate">
+              {fbUser.email}
+            </span>
+          </div>
+        </button>
       </aside>
 
       {/* Main Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-        <header className="px-lg md:px-2xl pt-lg pb-md flex items-center justify-between gap-md">
-          {showMobileBack ? (
+        <OfflineBanner onRetry={() => void hydrateWorkspace(fbUser)} />
+
+        <header className="px-md md:px-2xl pt-md pb-sm flex items-center justify-between gap-md">
+          {showBackButton ? (
             <button
               type="button"
-              onClick={() => {
-                setScreen('invoices');
-              }}
-              className="inline-flex items-center gap-xs text-on-background font-label text-label-lg hover:opacity-80 transition-opacity whitespace-nowrap shrink-0"
+              onClick={() => navigateTo(lastPrimaryTab, null)}
+              className="min-h-[44px] inline-flex items-center gap-xs text-on-background font-label text-label-lg hover:opacity-80 transition-opacity whitespace-nowrap shrink-0"
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                arrow_back
-              </span>
-              <span className="hidden md:inline">Back to invoices</span>
-              <span className="md:hidden">Invoices</span>
+              <ArrowLeft className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>Back to {backTargetLabel.toLowerCase()}</span>
             </button>
           ) : (
-            <span className="md:hidden font-headline text-title-lg text-on-background truncate">
-              BillCheck
-            </span>
+            <div className="md:hidden flex flex-col min-w-0">
+              <span className="font-headline text-title-lg text-on-background truncate">
+                BillCheck
+              </span>
+              <span className="font-body text-[12px] text-on-surface-variant truncate">
+                {company.name}
+              </span>
+            </div>
           )}
 
-          <div className="ml-auto flex items-center">
-            <div className="hidden md:block">
-              <ThemeToggle theme={theme} onChange={handleThemeChange} />
-            </div>
-            <div className="md:hidden">
-              <ThemeToggle theme={theme} onChange={handleThemeChange} compact />
-            </div>
+          <div className="ml-auto flex items-center gap-sm">
+            <button
+              type="button"
+              onClick={openProfileMenu}
+              aria-label="Open profile menu"
+              className="inline-flex items-center justify-center gap-xs min-w-[44px] min-h-[44px] px-sm rounded-full bg-surface text-on-surface mode-frame hover:bg-surface-container transition-colors"
+            >
+              <UserCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline font-label text-label-sm pr-xs">Menu</span>
+            </button>
           </div>
         </header>
 
@@ -750,10 +965,10 @@ function BillCheckApp() {
               loadingMoreInvoices={loadingMoreInvoices}
               onLoadMoreInvoices={() => void handleLoadMoreInvoices()}
               onSelectInvoice={(inv) => {
-                setSelectedInvoiceId(inv.id);
-                setScreen('result');
+                setLastPrimaryTab('invoices');
+                navigateTo('result', inv.id);
               }}
-              onOpenAdd={() => setShowUploadModal(true)}
+              onOpenAdd={openUploadModal}
             />
           )}
 
@@ -763,48 +978,8 @@ function BillCheckApp() {
               error={checkError}
               onCancel={() => {
                 setCheckError(null);
-                setScreen('invoices');
+                navigateTo('invoices', null);
               }}
-            />
-          )}
-
-          {screen === 'result' && selectedInvoice && (
-            <InvoiceResultScreen
-              invoice={selectedInvoice}
-              currentUserUid={fbUser.uid}
-              userRole={userRole}
-              requireOwnerForBankChange={company.requireOwnerForBankChange}
-              theme={theme}
-              onSendBack={() => setSendBackInvoice(selectedInvoice)}
-              onApprove={(reason) => handleApproveInvoice(selectedInvoice, reason)}
-              onArchive={() => handleArchiveInvoice(selectedInvoice)}
-              onOpenAddOrder={() => setShowAddOrderModal(true)}
-              onConfirmBankChange={handleConfirmBankChange}
-            />
-          )}
-
-          {screen === 'summary' && <SummaryScreen invoices={invoices} theme={theme} />}
-
-          {screen === 'team' && (
-            <TeamScreen
-              currentUserUid={fbUser.uid}
-              currentUserRole={userRole}
-              members={members}
-              invites={invites}
-              onInvite={handleInvite}
-              onRevokeInvite={handleRevokeInvite}
-              onUpdateRole={handleUpdateRole}
-              onRemoveMember={handleRemoveMember}
-            />
-          )}
-
-          {screen === 'settings' && (
-            <SettingsScreen
-              company={company}
-              userEmail={fbUser.email || ''}
-              userRole={userRole}
-              onSaveSettings={handleSaveSettings}
-              onSignOut={handleSignOut}
             />
           )}
 
@@ -812,38 +987,101 @@ function BillCheckApp() {
             <PhotoNotReadableScreen
               theme={theme}
               reason={unreadableReason}
-              onAddAgain={() => setShowUploadModal(true)}
+              onAddAgain={openUploadModal}
             />
           )}
+
+          <Suspense fallback={<TabSkeleton />}>
+            {screen === 'payments' && (
+              <PaymentsScreen
+                approvedInvoices={approvedInvoices}
+                onSelectInvoice={(inv) => {
+                  setLastPrimaryTab('payments');
+                  navigateTo('result', inv.id);
+                }}
+                onGoToInvoices={() => navigateTo('invoices', null)}
+              />
+            )}
+
+            {screen === 'suppliers' && (
+              <SuppliersScreen
+                suppliers={suppliers}
+                invoices={invoices}
+                userRole={userRole}
+                onOpenAdd={openUploadModal}
+              />
+            )}
+
+            {screen === 'result' && selectedInvoice && (
+              <InvoiceResultScreen
+                invoice={selectedInvoice}
+                currentUserUid={fbUser.uid}
+                userRole={userRole}
+                requireOwnerForBankChange={company.requireOwnerForBankChange}
+                theme={theme}
+                onSendBack={() => openSendBackSheet(selectedInvoice)}
+                onApprove={(reason) => handleApproveInvoice(selectedInvoice, reason)}
+                onArchive={() => handleArchiveInvoice(selectedInvoice)}
+                onOpenAddOrder={openAddOrderModal}
+                onConfirmBankChange={handleConfirmBankChange}
+              />
+            )}
+
+            {screen === 'summary' && (
+              <SummaryScreen
+                invoices={invoices}
+                theme={theme}
+                onGoToInvoices={() => navigateTo('invoices', null)}
+              />
+            )}
+
+            {screen === 'team' && (
+              <TeamScreen
+                currentUserUid={fbUser.uid}
+                currentUserRole={userRole}
+                members={members}
+                invites={invites}
+                onInvite={handleInvite}
+                onRevokeInvite={handleRevokeInvite}
+                onUpdateRole={handleUpdateRole}
+                onRemoveMember={handleRemoveMember}
+              />
+            )}
+
+            {screen === 'settings' && (
+              <SettingsScreen
+                company={company}
+                userEmail={fbUser.email || ''}
+                userRole={userRole}
+                onSaveSettings={handleSaveSettings}
+                onSignOut={handleSignOut}
+              />
+            )}
+          </Suspense>
         </div>
 
-        {/* Mobile Bottom Navigation */}
+        {/* Mobile Bottom Navigation (4 tabs — Invoices, Payments, Suppliers, Summary) */}
         {showMobileBottomNav && (
           <nav
-            className="md:hidden sticky bottom-0 bg-surface border-t border-outline px-sm py-xs grid grid-cols-4 gap-xs z-10"
+            className="md:hidden sticky bottom-0 bg-surface border-t border-outline px-xs pt-xs pb-[max(0.25rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-xs z-20"
             aria-label="Main navigation"
           >
-            {navItems.map((item) => {
-              const active = isNavActive(item.id);
+            {navItems.map(({ id, label, Icon }) => {
+              const active = isNavActive(id);
               return (
                 <button
-                  key={item.id}
+                  key={id}
                   type="button"
-                  onClick={() => setScreen(item.id)}
+                  onClick={() => navigateTo(id, null)}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex flex-col items-center justify-center gap-0.5 py-xs rounded-lg font-label text-[12px] transition-colors ${
+                  className={`min-h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-lg font-label text-[12px] transition-colors ${
                     active
-                      ? 'bg-surface-container text-on-surface'
+                      ? 'bg-primary text-on-primary'
                       : 'text-on-surface-variant hover:bg-surface-container'
                   }`}
                 >
-                  <span
-                    className={`material-symbols-outlined text-[22px] ${active ? 'icon-filled' : ''}`}
-                    aria-hidden="true"
-                  >
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
+                  <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
                 </button>
               );
             })}
@@ -851,7 +1089,20 @@ function BillCheckApp() {
         )}
       </div>
 
-      {/* Send Back Overlay */}
+      {/* Profile Menu Sheet (Team, Settings, Look, Install, Sign out) */}
+      <ProfileMenuSheet
+        open={showProfileMenu}
+        company={company}
+        userEmail={fbUser.email || ''}
+        userRole={userRole}
+        theme={theme}
+        onThemeChange={handleThemeChange}
+        onNavigate={(next) => navigateTo(next)}
+        onSignOut={handleSignOut}
+        onClose={() => setShowProfileMenu(false)}
+      />
+
+      {/* Send Back Sheet / Panel */}
       <SendBackPanel
         invoice={sendBackInvoice}
         theme={theme}
@@ -859,7 +1110,7 @@ function BillCheckApp() {
         onCopyAndSendBack={(inv, text) => void handleCopyAndSendBack(inv, text)}
       />
 
-      {/* Upload / Add Invoice Modal */}
+      {/* Upload / Add Invoice Sheet / Panel */}
       <UploadInvoiceModal
         open={showUploadModal}
         theme={theme}
@@ -867,7 +1118,7 @@ function BillCheckApp() {
         onUploadFile={(file, sourceType) => void handleUploadFile(file, sourceType)}
       />
 
-      {/* Add Order Modal */}
+      {/* Add Order Sheet / Panel */}
       {showAddOrderModal && selectedInvoice && (
         <AddOrderModal
           key={selectedInvoice.id}
@@ -884,7 +1135,7 @@ function BillCheckApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-8 left-1/2 -translate-x-1/2 z-50 px-lg py-sm rounded-full bg-primary text-on-primary font-label text-label-sm border border-outline whitespace-nowrap shadow-sm animate-fade-in"
+          className="fixed bottom-20 md:bottom-8 left-1/2 -translate-x-1/2 z-50 px-lg py-sm rounded-full bg-primary text-on-primary font-label text-label-sm border border-outline whitespace-nowrap animate-fade-in"
         >
           {toast}
         </div>

@@ -19,9 +19,11 @@ export type ThemeMode = 'clear' | 'genz';
 
 export type ScreenName =
   | 'invoices'
+  | 'payments'
+  | 'suppliers'
+  | 'summary'
   | 'checking'
   | 'result'
-  | 'summary'
   | 'team'
   | 'settings'
   | 'unreadable';

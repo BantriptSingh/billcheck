@@ -55,36 +55,36 @@ export function OnboardingScreen({
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-on-background">
-      <header className="w-full max-w-[36rem] mx-auto px-lg md:px-2xl pt-lg pb-md flex items-center justify-between gap-md">
+      <header className="w-full max-w-[36rem] mx-auto px-md md:px-2xl pt-lg pb-md flex items-center justify-between gap-md">
         <span className="font-headline text-title-lg text-on-background">BillCheck</span>
         <div className="flex items-center gap-md">
           <ThemeToggle theme={theme} onChange={onThemeChange} compact />
           <button
             type="button"
             onClick={onSignOut}
-            className="font-label text-label-sm text-on-surface-variant hover:text-on-surface underline underline-offset-4 whitespace-nowrap"
+            className="min-h-[44px] font-label text-label-sm text-on-surface-variant hover:text-on-surface underline underline-offset-4 whitespace-nowrap"
           >
             Sign out
           </button>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[36rem] mx-auto px-lg md:px-2xl py-xl flex flex-col justify-center gap-lg">
+      <main className="flex-1 w-full max-w-[36rem] mx-auto px-md md:px-2xl py-lg flex flex-col justify-center gap-lg">
         {pendingInvites.length > 0 && (
-          <section className="bg-surface border border-outline rounded-lg p-lg flex flex-col gap-md card-pop">
+          <section className="bg-surface mode-frame rounded-lg p-lg flex flex-col gap-md card-pop">
             <h2 className="font-headline text-title-lg text-on-surface">
               You have a team invite
             </h2>
             {pendingInvites.map((invite) => (
               <div
                 key={invite.id}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md pt-sm border-t border-outline-subtle"
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md pt-md border-t border-outline-subtle"
               >
                 <div className="flex flex-col gap-xs min-w-0">
                   <span className="font-title text-title-md text-on-surface truncate">
                     {invite.companyName}
                   </span>
-                  <span className="font-body text-label-sm text-on-surface-variant">
+                  <span className="font-body text-label-sm text-on-surface-variant capitalize">
                     Role: {invite.role}
                   </span>
                 </div>
@@ -102,7 +102,7 @@ export function OnboardingScreen({
                       setBusy(false);
                     }
                   }}
-                  className="inline-flex items-center justify-center min-h-[48px] px-lg rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 shrink-0 btn-pop"
+                  className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 shrink-0 btn-pop"
                 >
                   Join team
                 </button>
@@ -111,13 +111,13 @@ export function OnboardingScreen({
           </section>
         )}
 
-        <section className="w-full bg-surface border border-outline rounded-lg p-lg md:p-xl flex flex-col gap-lg card-pop">
+        <section className="w-full bg-surface mode-frame rounded-lg p-lg md:p-xl flex flex-col gap-lg card-pop">
           <div className="flex flex-col gap-xs min-w-0">
             <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface">
               Set up your company
             </h1>
             <p className="font-body text-body-md text-on-surface-variant break-words">
-              Signed in as {userEmail}. You will start with zero invoices and safe default checks.
+              Signed in as {userEmail}. New companies start empty with safe default checks.
             </p>
           </div>
 
@@ -129,12 +129,13 @@ export function OnboardingScreen({
               <input
                 id="company-name"
                 type="text"
+                autoComplete="organization"
                 required
                 maxLength={120}
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
                 placeholder="Your company or shop name"
-                className="w-full min-h-[48px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background"
               />
             </div>
 
@@ -145,11 +146,12 @@ export function OnboardingScreen({
               <input
                 id="company-gstin"
                 type="text"
+                autoCapitalize="characters"
                 maxLength={15}
                 value={gstin}
                 onChange={(e) => setGstin(e.target.value.toUpperCase())}
                 placeholder="Leave blank if not registered"
-                className="w-full min-h-[48px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background uppercase focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background uppercase"
               />
             </div>
 
@@ -159,13 +161,15 @@ export function OnboardingScreen({
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full sm:w-auto sm:self-start inline-flex items-center justify-center min-h-[52px] px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-60 btn-pop"
-            >
-              {busy ? 'Creating...' : 'Continue'}
-            </button>
+            <div className="pt-xs">
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full sm:w-auto inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-60 btn-pop"
+              >
+                {busy ? 'Creating...' : 'Start checking invoices'}
+              </button>
+            </div>
           </form>
         </section>
       </main>

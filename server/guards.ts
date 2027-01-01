@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+
 export const CHECKING_STUCK_MS = 3 * 60 * 1000; // 3 minutes
 
 export class HttpGuardError extends Error {
@@ -47,6 +49,22 @@ export function normalizeRequestKey(raw: unknown): string {
   return s.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 128);
 }
 
+export function buildUploadCheckLockKey(
+  storagePath: string,
+  requestKey?: string
+): { storageLockKey: string; requestLockKey: string } {
+  const cleanPath = String(storagePath || '').trim();
+  const storageHash = crypto.createHash('sha256').update(cleanPath).digest('hex').slice(0, 32);
+  const cleanReq = normalizeRequestKey(requestKey);
+  const requestHash = cleanReq
+    ? crypto.createHash('sha256').update(cleanReq).digest('hex').slice(0, 32)
+    : '';
+  return {
+    storageLockKey: `up_${storageHash}`,
+    requestLockKey: requestHash ? `chk_${requestHash}` : '',
+  };
+}
+
 /**
  * In-memory idempotency helper used by unit tests to verify concurrent double-tap behavior.
  */
@@ -65,6 +83,38 @@ export function createInMemoryIdempotencyStore() {
         return { replayed: false, result };
       } catch (err) {
         entries.delete(key);
+        throw err;
+      }
+    },
+  };
+}
+
+/**
+ * In-memory upload-check coordinator mirroring the Firestore transaction lock on BOTH
+ * storagePath and requestKey so double taps and repeated uploads only run once.
+ */
+export function createUploadCheckCoordinator() {
+  const byStorage = new Map<string, Promise<unknown>>();
+  const byRequest = new Map<string, Promise<unknown>>();
+  return {
+    async acquireAndRun<T>(storagePath: string, requestKey: string, fn: () => Promise<T>): Promise<T> {
+      const { storageLockKey, requestLockKey } = buildUploadCheckLockKey(storagePath, requestKey);
+      if (byStorage.has(storageLockKey)) {
+        return (await byStorage.get(storageLockKey)) as T;
+      }
+      if (requestLockKey && byRequest.has(requestLockKey)) {
+        return (await byRequest.get(requestLockKey)) as T;
+      }
+      const p = fn();
+      byStorage.set(storageLockKey, p);
+      if (requestLockKey) {
+        byRequest.set(requestLockKey, p);
+      }
+      try {
+        return await p;
+      } catch (err) {
+        byStorage.delete(storageLockKey);
+        if (requestLockKey) byRequest.delete(requestLockKey);
         throw err;
       }
     },

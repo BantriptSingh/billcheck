@@ -300,6 +300,23 @@ assert.equal(matchSupplier('M/s Apex Hardware Pvt. Ltd.', '', suppliers)?.id, 's
     ).length,
     0
   );
+  // Archived APPROVED invoice MUST still count as a duplicate!
+  assert.equal(
+    findDuplicateInvoices(
+      { supplierName: 'Apex Hardware Pvt Ltd', supplierGstin: '27AABCU9603R1ZN', invoiceNumber: 'INV-001', invoiceDate: '2026-04-15', totalPaise: 118000 },
+      [makeExistingInvoice({ status: 'approved', archived: true })]
+    ).length,
+    1,
+    'Archived approved invoice must still be caught as a duplicate'
+  );
+  // Archived sent_back or draft should not block a corrected re-submission
+  assert.equal(
+    findDuplicateInvoices(
+      { supplierName: 'Apex Hardware Pvt Ltd', supplierGstin: '27AABCU9603R1ZN', invoiceNumber: 'INV-001', invoiceDate: '2026-04-15', totalPaise: 118000 },
+      [makeExistingInvoice({ status: 'sent_back', archived: true })]
+    ).length,
+    0
+  );
 }
 
 // Bank change via GSTIN even with different name

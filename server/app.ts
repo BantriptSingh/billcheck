@@ -39,6 +39,7 @@ import {
 import {
   assertInvoiceMutable,
   assertSendBackAllowed,
+  buildUploadCheckLockKey,
   HttpGuardError,
   isInvoiceCheckingStuck,
   normalizeRequestKey,
@@ -1002,6 +1003,8 @@ export function createApiApp(): express.Express {
       }
 
       const storagePath = assertValidCompanyStoragePath(companyId, req.body?.storagePath);
+      const reqKey = getRequestKey(req);
+      const { storageLockKey, requestLockKey } = buildUploadCheckLockKey(storagePath, reqKey);
       const coSnap = await db.collection('companies').doc(companyId).get();
       if (!coSnap.exists) {
         res.status(404).json({ error: 'Company not found.' });
@@ -1013,35 +1016,10 @@ export function createApiApp(): express.Express {
       const [fileBuf] = await getBucket().file(storagePath).download();
       const validated = await validateInvoiceBuffer(fileBuf);
 
-      // Enforce per-user and per-company daily AI usage limits atomically
+      // Atomically lock by BOTH storagePath and requestKey, check daily AI quota, and create the invoice once.
+      // Double taps or repeated checks of the same uploaded file return the existing invoice and never consume AI quota twice.
       const todayKey = new Date().toISOString().slice(0, 10);
-      await db.runTransaction(async (tx) => {
-        const usageRef = db.collection('companies').doc(companyId).collection('aiUsage').doc(todayKey);
-        const snap = await tx.get(usageRef);
-        const data = snap.exists ? snap.data()! : { companyCount: 0, byUser: {} };
-        const companyCount = Number(data.companyCount || 0);
-        const userCount = Number((data.byUser || {})[caller.uid] || 0);
-        if (userCount >= settings.dailyAiLimitPerUser) {
-          throw new HttpGuardError(429, 'Daily invoice check limit reached for your account.');
-        }
-        if (companyCount >= settings.dailyAiLimitPerCompany) {
-          throw new HttpGuardError(429, 'Daily invoice check limit reached for your company.');
-        }
-        tx.set(
-          usageRef,
-          {
-            date: todayKey,
-            companyCount: companyCount + 1,
-            byUser: { ...(data.byUser || {}), [caller.uid]: userCount + 1 },
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-      });
-
-      // ALWAYS generate invoiceId on the server & create with tx.create so existing invoices can NEVER be overwritten
-      const invoiceId = makeId('inv');
-      const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
+      const candidateInvoiceId = makeId('inv');
       const now = new Date().toISOString();
       const steps: CheckingStepRecord[] = [
         { id: 'file', label: 'Verify file type and size', state: 'done', status: 'ok', statusText: 'OK', finishedAt: now },
@@ -1050,9 +1028,43 @@ export function createApiApp(): express.Express {
         { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
       ];
 
+      let existingInvoiceId = '';
       await db.runTransaction(async (tx) => {
+        const companyRef = db.collection('companies').doc(companyId);
+        const storageLockRef = companyRef.collection('uploadLocks').doc(storageLockKey);
+        const reqLockRef = requestLockKey
+          ? companyRef.collection('idempotencyKeys').doc(requestLockKey)
+          : null;
+        const usageRef = companyRef.collection('aiUsage').doc(todayKey);
+
+        const [storageLockSnap, reqLockSnap, usageSnap] = await Promise.all([
+          tx.get(storageLockRef),
+          reqLockRef ? tx.get(reqLockRef) : Promise.resolve(null),
+          tx.get(usageRef),
+        ]);
+
+        if (storageLockSnap.exists) {
+          existingInvoiceId = String(storageLockSnap.data()?.invoiceId || '');
+          return;
+        }
+        if (reqLockSnap && reqLockSnap.exists) {
+          existingInvoiceId = String(reqLockSnap.data()?.invoiceId || '');
+          return;
+        }
+
+        const usageData = usageSnap.exists ? usageSnap.data()! : { companyCount: 0, byUser: {} };
+        const companyCount = Number(usageData.companyCount || 0);
+        const userCount = Number((usageData.byUser || {})[caller.uid] || 0);
+        if (userCount >= settings.dailyAiLimitPerUser) {
+          throw new HttpGuardError(429, 'Daily invoice check limit reached for your account.');
+        }
+        if (companyCount >= settings.dailyAiLimitPerCompany) {
+          throw new HttpGuardError(429, 'Daily invoice check limit reached for your company.');
+        }
+
+        const invRef = companyRef.collection('invoices').doc(candidateInvoiceId);
         const baseDoc: InvoiceV2 = {
-          id: invoiceId,
+          id: candidateInvoiceId,
           companyId,
           uploadedBy: caller.uid,
           sourceType,
@@ -1105,17 +1117,70 @@ export function createApiApp(): express.Express {
           createdAt: now,
           updatedAt: now,
         };
+
+        tx.set(
+          usageRef,
+          {
+            date: todayKey,
+            companyCount: companyCount + 1,
+            byUser: { ...(usageData.byUser || {}), [caller.uid]: userCount + 1 },
+            updatedAt: now,
+          },
+          { merge: true }
+        );
         tx.create(invRef, baseDoc);
+        tx.create(storageLockRef, {
+          invoiceId: candidateInvoiceId,
+          storagePath,
+          requestKey: reqKey,
+          createdAt: now,
+        });
+        if (reqLockRef) {
+          tx.create(reqLockRef, {
+            invoiceId: candidateInvoiceId,
+            storagePath,
+            createdAt: now,
+          });
+        }
         writeAuditLogInTx(tx, db, {
           companyId,
           actorUid: caller.uid,
           action: 'INVOICE_UPLOADED',
           targetType: 'invoice',
-          targetId: invoiceId,
+          targetId: candidateInvoiceId,
           summary: `Uploaded ${sourceType} invoice for checking`,
         });
       });
 
+      if (existingInvoiceId) {
+        const existingSnap = await db
+          .collection('companies')
+          .doc(companyId)
+          .collection('invoices')
+          .doc(existingInvoiceId)
+          .get();
+        const existingInv = existingSnap.exists ? (existingSnap.data() as InvoiceV2) : null;
+        if (existingInv && existingInv.checkingSteps?.some((s) => s.statusText === 'Unreadable')) {
+          res.status(200).json({
+            invoiceId: existingInvoiceId,
+            status: existingInv.status,
+            readable: false,
+            reason: existingInv.headlineNote || undefined,
+            deduplicated: true,
+          });
+          return;
+        }
+        res.status(200).json({
+          invoice: existingInv,
+          invoiceId: existingInvoiceId,
+          readable: true,
+          deduplicated: true,
+        });
+        return;
+      }
+
+      const invoiceId = candidateInvoiceId;
+      const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
       // Only mark createdInvoiceId AFTER tx.create succeeds so error handler never touches any other invoice
       createdInvoiceId = invoiceId;
 

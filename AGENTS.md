@@ -20,24 +20,26 @@ BillCheck is a production web app for real companies to check supplier invoices 
 8. **Files & checking**:
    - Client shrinks photos to max `2500px` longest edge, requests a short-lived V4 signed upload URL from `POST /api/invoices/upload-url`, uploads directly to Firebase Storage via `PUT`, and sends ONLY the `storagePath` to `POST /api/invoices/check`.
    - `storage.rules` denies all direct browser access. Bucket CORS is configured via `storage-cors.json` and `scripts/set-storage-cors.ts`.
-   - `/api/invoices/check` creates the invoice ID on the server with `tx.create` (never overwrites existing invoices). Its error handler only modifies the invoice created by that same request.
+   - `/api/invoices/check` atomically locks by both `Idempotency-Key` and `storagePath` (`uploadLocks`) alongside `aiUsage` and `tx.create`, so double taps or repeated uploads create only one invoice and use the AI limit once. Its error handler only modifies the invoice created by that same request.
    - Server validates real magic bytes (`file-type`), size (`10 MB`), and PDF pages (`5` via `pdf-lib`), returning clear `4xx` errors (never `500`).
    - Invoices stuck in `checking` for over 3 minutes become `"Could not finish checking"` lazily on `GET /api/invoices`.
    - Invoice files are served only through `GET /api/invoices/:id/file?companyId=...` after checking company membership.
    - Daily AI usage limits are enforced atomically per user and per company in `aiUsage/{YYYY-MM-DD}`.
 9. **Decisions & audit trail**:
    - Statuses: `checking`, `needs_check`, `waiting_approval`, `approved`, `sent_back`. `confirm-bank`, `recheck`, `send-back`, and `archive` read status inside the Firestore transaction and lock decided/archived invoices. `send-back` is rejected while `checking`.
-   - `Idempotency-Key` headers prevent duplicate companies, invites, orders, and deliveries on double taps. PO numbers are unique per supplier via `uniqueOrders`.
-   - Invoices are never deleted — owners can archive (`archived: true`).
+   - `Idempotency-Key` headers prevent duplicate companies, invites, orders, deliveries, and invoice checks on double taps. PO numbers are unique per supplier via `uniqueOrders`.
+   - Invoices are never deleted — owners can archive (`archived: true`). Approved invoices **always** count in duplicate checks even when archived.
    - Lists load newest-first with cursor paging (`GET /api/invoices`, `GET /api/orders`).
    - Uploader cannot approve their own invoice or perform second-person bank confirmation.
    - Approving despite flagged problems requires a `decisionReason` (min 5 chars).
    - Approval runs inside one Firestore transaction: re-runs checks, updates cumulative `billedQty`, writes unique lock document `uniqueApprovals/{supplier__FY__invoiceNumber}`, and writes an immutable `auditLogs` entry.
 10. **Official GST rates**:
     - Default allowed slabs follow the 56th GST Council meeting (effective Sept 22, 2025): `[0, 0.25, 3, 5, 18, 40]` (editable in company settings).
+11. **Frontend Design Specification**:
+    - Every screen must follow [`docs/FRONTEND.md`](./docs/FRONTEND.md) (mobile-first 360px/390px/1280px, Clear & Gen Z modes with identical words/layout, self-hosted fonts & icons, rubber stamp signature moment, bottom tabs + profile menu, PWA installability).
 
 ## Key Commands
-- `npm run build` — Vite production build + esbuild server bundle (`dist-server/server.mjs`) + `scripts/check-build.ts` leak guard.
+- `npm run build` — Vite production build (with PWA service worker + manifest) + esbuild server bundle (`dist-server/server.mjs`) + `scripts/check-build.ts` leak guard.
 - `npm start` — Run production bundled server (`node dist-server/server.mjs`).
 - `npm test` — Run deterministic verification & server guard unit tests (`tests/verification.test.ts`, `tests/server-guards.test.ts`).
 - `npm run test:rules` — Run Firestore rules tests against the local emulator (requires Java).

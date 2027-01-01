@@ -4,6 +4,7 @@ import { formatPaise } from '../lib/verification';
 interface SummaryScreenProps {
   invoices: InvoiceRecord[];
   theme: ThemeMode;
+  onGoToInvoices?: () => void;
 }
 
 const PROBLEM_CATEGORIES: Array<{
@@ -16,14 +17,12 @@ const PROBLEM_CATEGORIES: Array<{
   { label: 'GST', codes: ['GST_AMOUNT_MISMATCH', 'GST_RATE_DISALLOWED', 'GST_RATE_ORDER_MISMATCH', 'TAX_TYPE_MISMATCH'] },
   { label: 'GSTIN', codes: ['INVALID_GSTIN', 'GSTIN_MISMATCH'] },
   { label: 'Math', codes: ['TOTAL_MATH_MISMATCH', 'SUBTOTAL_MISMATCH', 'LINE_ITEM_MATH_ERROR'] },
-  { label: 'Duplicate', codes: ['DUPLICATE_INVOICE'] },
+  { label: 'Billed twice?', codes: ['DUPLICATE_INVOICE'] },
   { label: 'Bank change', codes: ['BANK_ACCOUNT_CHANGED', 'BANK_ACCOUNT_UNCONFIRMED'], serious: true },
-  { label: 'Safety / Missing', codes: ['PROMPT_INJECTION_DETECTED', 'MISSING_REQUIRED_FIELDS'], serious: true },
+  { label: 'Missing / Needs check', codes: ['PROMPT_INJECTION_DETECTED', 'MISSING_REQUIRED_FIELDS', 'MISSING_LINE_DETAILS', 'ORDER_SUPPLIER_MISMATCH', 'ITEM_MATCH_UNCERTAIN'], serious: true },
 ];
 
-export function SummaryScreen({ invoices, theme }: SummaryScreenProps) {
-  const isGenZ = theme === 'genz';
-
+export function SummaryScreen({ invoices, onGoToInvoices }: SummaryScreenProps) {
   const extraCaughtPaise = invoices.reduce((sum, inv) => sum + (Number(inv.extraPaise) || 0), 0);
   const invoicesChecked = invoices.length;
   const needYou = invoices.filter(
@@ -60,115 +59,107 @@ export function SummaryScreen({ invoices, theme }: SummaryScreenProps) {
     .sort((a, b) => b.issues - a.issues)
     .slice(0, 5);
 
-  return (
-    <main className="flex-1 px-lg md:px-2xl pt-sm md:pt-md pb-2xl max-w-5xl w-full flex flex-col gap-lg md:gap-xl">
-      <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-background">
-        {isGenZ ? 'The recap' : 'Summary'}
-      </h1>
-
-      {/* Three Large Numbers — strictly live from Firestore */}
-      <section className="flex flex-col md:grid md:grid-cols-3 gap-md md:gap-lg" aria-label="Key totals">
-        <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-xs card-pop overflow-hidden min-w-0">
-          <span className="font-display text-[clamp(1.5rem,4.5vw,2.25rem)] leading-tight text-on-surface tabular-nums break-words">
-            {formatPaise(extraCaughtPaise)}
-          </span>
-          <span className="font-body text-body-md text-on-surface-variant">
-            extra charges caught
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 md:contents gap-md">
-          <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-xs card-pop overflow-hidden min-w-0">
-            <span className="font-display text-[clamp(1.5rem,4.5vw,2.25rem)] leading-tight text-on-surface tabular-nums">
-              {invoicesChecked}
-            </span>
-            <span className="font-body text-body-md text-on-surface-variant">
-              invoices checked
-            </span>
-          </div>
-
-          <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-xs card-pop overflow-hidden min-w-0">
-            <span
-              className={`font-display text-[clamp(1.5rem,4.5vw,2.25rem)] leading-tight tabular-nums ${
-                needYou > 0 ? 'text-status-serious' : 'text-status-ok'
-              }`}
+  if (invoices.length === 0) {
+    return (
+      <main className="flex-1 px-md md:px-2xl pt-lg md:pt-xl pb-2xl max-w-[40rem] w-full flex flex-col justify-center gap-lg">
+        <div className="flex flex-col items-start gap-md py-lg border-y border-outline">
+          <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-background">
+            Summary
+          </h1>
+          <p className="font-body text-body-md text-on-surface-variant">
+            Not enough data yet. Check your first invoice to see totals and problem counts here.
+          </p>
+          {onGoToInvoices && (
+            <button
+              type="button"
+              onClick={onGoToInvoices}
+              className="w-full sm:w-auto inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
             >
-              {needYou}
-            </span>
-            <span className="font-body text-body-md text-on-surface-variant">
-              need you
-            </span>
-          </div>
+              Go to invoices
+            </button>
+          )}
         </div>
-      </section>
+      </main>
+    );
+  }
 
-      {/* Two-Column Lower Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-lg items-stretch">
-        <section className="lg:col-span-7 bg-surface border border-outline rounded-lg p-lg flex flex-col gap-md card-pop">
-          <h2 className="font-title text-title-md text-on-surface">
+  return (
+    <main className="flex-1 px-md md:px-2xl pt-sm md:pt-md pb-2xl max-w-5xl w-full flex flex-col gap-xl">
+      <div className="flex flex-col gap-xs pb-md border-b border-outline">
+        <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-background">
+          Summary
+        </h1>
+        <p className="font-display text-[clamp(1.75rem,5vw,2.75rem)] leading-tight text-on-background tabular-nums break-words">
+          {formatPaise(extraCaughtPaise)}
+        </p>
+        <p className="font-body text-body-md text-on-surface-variant">
+          extra charges caught · {invoicesChecked} checked ·{' '}
+          <span className={needYou > 0 ? 'text-status-serious font-bold' : 'text-status-ok font-bold'}>
+            {needYou} need you
+          </span>
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-xl items-start">
+        <section className="lg:col-span-7 flex flex-col gap-md">
+          <h2 className="font-headline text-title-md text-on-background pb-xs border-b border-outline">
             Problems by type
           </h2>
-
-          {invoices.length === 0 ? (
-            <p className="pt-sm border-t border-outline-subtle font-body text-body-md text-on-surface-variant">
-              No invoices checked yet.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-md pt-sm border-t border-outline-subtle">
-              {counts.map((item) => {
-                const pct = item.count === 0 ? 0 : Math.max(6, Math.round((item.count / maxCount) * 100));
-                return (
-                  <div key={item.label} className="flex flex-col gap-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-body text-body-md text-on-surface">
-                        {item.label}
-                      </span>
-                      <span className="font-label text-label-md text-on-surface tabular-nums">
-                        {item.count}
-                      </span>
-                    </div>
-                    <div className="w-full h-3 rounded-full bg-surface-container overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          item.serious ? 'bg-status-serious' : 'bg-primary'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+          <div className="flex flex-col gap-md">
+            {counts.map((item) => {
+              const pct = item.count === 0 ? 0 : Math.max(6, Math.round((item.count / maxCount) * 100));
+              return (
+                <div key={item.label} className="flex flex-col gap-xs">
+                  <div className="flex items-center justify-between gap-md">
+                    <span className="font-body text-body-md text-on-background">
+                      {item.label}
+                    </span>
+                    <span className="font-label text-label-md text-on-background tabular-nums">
+                      {item.count}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                  <div className="w-full h-2.5 rounded-full bg-surface-container overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-200 ${
+                        item.serious ? 'bg-status-serious' : 'bg-outline'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </section>
 
-        <section className="lg:col-span-5 bg-surface border border-outline rounded-lg p-lg flex flex-col gap-sm card-pop">
-          <h2 className="font-title text-title-md text-on-surface pb-xs">
+        <section className="lg:col-span-5 flex flex-col gap-sm">
+          <h2 className="font-headline text-title-md text-on-background pb-xs border-b border-outline">
             Suppliers with the most problems
           </h2>
-
           {topSuppliers.length === 0 ? (
-            <p className="pt-sm border-t border-outline-subtle font-body text-body-md text-on-surface-variant">
-              No supplier problems yet.
+            <p className="py-sm font-body text-body-md text-on-surface-variant">
+              No supplier problems found yet.
             </p>
           ) : (
-            topSuppliers.map((supplier) => (
-              <div
-                key={supplier.name}
-                className="flex items-center justify-between gap-md py-sm md:py-md border-t border-outline-subtle"
-              >
-                <span className="font-body text-body-md text-on-surface break-words min-w-0">
-                  {supplier.name}
-                </span>
-                <span
-                  className={`font-label text-label-md tabular-nums shrink-0 ${
-                    supplier.hasSerious ? 'text-status-serious' : 'text-status-check'
-                  }`}
+            <div className="flex flex-col divide-y divide-outline-subtle border-b border-outline-subtle">
+              {topSuppliers.map((supplier) => (
+                <div
+                  key={supplier.name}
+                  className="flex items-center justify-between gap-md py-md"
                 >
-                  {supplier.issues} {supplier.issues === 1 ? 'issue' : 'issues'}
-                </span>
-              </div>
-            ))
+                  <span className="font-body text-body-md text-on-background break-words min-w-0">
+                    {supplier.name}
+                  </span>
+                  <span
+                    className={`font-label text-label-md tabular-nums shrink-0 ${
+                      supplier.hasSerious ? 'text-status-serious' : 'text-status-check'
+                    }`}
+                  >
+                    {supplier.issues} {supplier.issues === 1 ? 'issue' : 'issues'}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
       </div>
