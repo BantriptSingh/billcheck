@@ -1,0 +1,193 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Invoices — BillCheck</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="85b828ddbc1b3ed9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#EBDCBD',
+        'on-background': '#26324A',
+        'surface': '#F6ECD6',
+        'on-surface': '#26324A',
+        'surface-container': '#EFE1C4',
+        'on-surface-variant': '#3E4C68',
+        'primary': '#26324A',
+        'on-primary': '#F6ECD6',
+        'outline': '#26324A',
+        'outline-subtle': '#C4B38E',
+        'status-ok': '#2F5D3A',
+        'on-status-ok': '#FFFFFF',
+        'status-ok-bg': '#E3EFE6',
+        'status-check': '#7A4B00',
+        'on-status-check': '#FFFFFF',
+        'status-check-bg': '#F5E7CE',
+        'status-serious': '#9B2C1F',
+        'on-status-serious': '#FFFFFF',
+        'status-serious-bg': '#F7E2DF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+      },
+      fontFamily: {
+        'display': ['"Roboto Slab"', 'sans-serif'],
+        'headline': ['"Roboto Slab"', 'sans-serif'],
+        'title': ['"Lato"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'title-lg': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'label-md': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    .paper-grain { background-image: radial-gradient(rgba(38, 50, 74, 0.03) 1px, transparent 0); background-size: 12px 12px; }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body paper-grain">
+  <div class="min-h-screen flex">
+    <!-- Slim Left Navigation Bar -->
+    <aside class="w-[220px] shrink-0 min-h-screen bg-surface border-r border-outline p-lg flex flex-col justify-between">
+      <div class="flex flex-col gap-xl">
+        <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">BillCheck</span>
+        <nav class="flex flex-col gap-sm" aria-label="Main navigation">
+          <a href="#" class="flex items-center gap-md px-md py-md rounded-lg bg-primary text-on-primary" aria-current="page">
+            <span class="material-symbols-outlined text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">receipt_long</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Invoices</span>
+          </a>
+          <a href="#" class="flex items-center gap-md px-md py-md rounded-lg text-on-surface-variant hover:bg-surface-container">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">bar_chart</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Summary</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="flex-1 flex flex-col">
+      <!-- Top Bar -->
+      <header class="px-2xl pt-lg pb-md flex items-center justify-end">
+        <div class="inline-flex items-center p-xs rounded-full bg-surface border border-outline" role="group" aria-label="Theme mode">
+          <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-primary text-on-primary font-label text-label-sm">Clear</span>
+          <span data-design-text-token="label-sm" class="px-md py-xs rounded-full text-on-surface-variant font-label text-label-sm">Gen Z</span>
+        </div>
+      </header>
+
+      <main class="flex-1 px-2xl pt-md pb-2xl max-w-4xl w-full flex flex-col gap-xl">
+        <div class="flex items-center justify-between gap-lg">
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-background">
+            3 invoices need you
+          </h1>
+
+          <!-- COMPONENT: button-with-icon -->
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-sm min-h-[52px] px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:opacity-90 shrink-0">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">add_a_photo</span>
+            <span data-design-text-token="label-lg">Add invoice</span>
+          </button>
+        </div>
+
+        <!-- Invoice Cards List -->
+        <section class="flex flex-col gap-md" aria-label="Invoices needing attention">
+          <!-- Card 1 -->
+          <a href="#" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="bg-surface text-on-surface border border-outline rounded-lg p-lg flex items-center justify-between gap-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container">
+            <div class="flex flex-col gap-xs">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Sharma Steel Traders</h2>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Price is higher than the order</p>
+            </div>
+            <div class="flex items-center gap-lg shrink-0">
+              <span data-component-id="badge-serious" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-xs px-md py-xs rounded-full bg-status-serious-bg text-status-serious border border-status-serious font-label text-label-sm">
+                <span class="w-2 h-2 rounded-full bg-status-serious" aria-hidden="true"></span>
+                <span data-design-text-token="label-sm">Serious</span>
+              </span>
+              <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface tabular-nums min-w-[120px] text-right">₹2,36,000</span>
+            </div>
+          </a>
+
+          <!-- Card 2 -->
+          <a href="#" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="bg-surface text-on-surface border border-outline rounded-lg p-lg flex items-center justify-between gap-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container">
+            <div class="flex flex-col gap-xs">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Gupta Packaging</h2>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Bank account changed</p>
+            </div>
+            <div class="flex items-center gap-lg shrink-0">
+              <span data-component-id="badge-serious" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-xs px-md py-xs rounded-full bg-status-serious-bg text-status-serious border border-status-serious font-label text-label-sm">
+                <span class="w-2 h-2 rounded-full bg-status-serious" aria-hidden="true"></span>
+                <span data-design-text-token="label-sm">Serious</span>
+              </span>
+              <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface tabular-nums min-w-[120px] text-right">₹48,500</span>
+            </div>
+          </a>
+
+          <!-- Card 3 -->
+          <a href="#" data-component-id="card-interactive" data-component-type="card" data-component-variant="interactive" class="bg-surface text-on-surface border border-outline rounded-lg p-lg flex items-center justify-between gap-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container">
+            <div class="flex flex-col gap-xs">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Mehta Electricals</h2>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">8 items not received</p>
+            </div>
+            <div class="flex items-center gap-lg shrink-0">
+              <span data-component-id="badge-check" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-xs px-md py-xs rounded-full bg-status-check-bg text-status-check border border-status-check font-label text-label-sm">
+                <span class="w-2 h-2 rounded-full bg-status-check" aria-hidden="true"></span>
+                <span data-design-text-token="label-sm">Check</span>
+              </span>
+              <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface tabular-nums min-w-[120px] text-right">₹72,000</span>
+            </div>
+          </a>
+        </section>
+
+        <!-- Quiet Collapsed Row -->
+        <button type="button" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="w-full bg-surface-container text-on-surface border border-outline-subtle rounded-lg px-lg py-md flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change hover:bg-surface">
+          <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">12 approved today</span>
+          <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">expand_more</span>
+        </button>
+      </main>
+    </div>
+  </div>
+
+
+</body></html>

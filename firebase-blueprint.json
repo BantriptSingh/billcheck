@@ -1,0 +1,277 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated user profile linking a Google account to a company.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "role": { "type": "string", "enum": ["owner", "reviewer", "viewer", "none"] },
+        "theme": { "type": "string", "enum": ["clear", "genz"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "companyId", "role", "theme", "createdAt", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Top-level workspace owned by a shop or business with safe default verification settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "roundingTolerance": { "type": "number" },
+        "priceTolerancePct": { "type": "number" },
+        "highValueThreshold": { "type": "number" },
+        "requireOwnerForBankChange": { "type": "boolean" },
+        "defaultGstRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "ownerUid",
+        "gstin",
+        "roundingTolerance",
+        "priceTolerancePct",
+        "highValueThreshold",
+        "requireOwnerForBankChange",
+        "defaultGstRate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyMember": {
+      "title": "Company Member",
+      "description": "Authorized user membership and role within a company.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "reviewer", "viewer"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "companyId", "email", "displayName", "role", "invitedBy", "inviteId", "joinedAt"]
+    },
+    "TeamInvite": {
+      "title": "Team Invite",
+      "description": "Invitation allowing a specific verified Google email to join a company.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["reviewer", "viewer", "owner"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "companyId", "companyName", "email", "role", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Saved supplier profile storing verified GSTIN and bank details for change detection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "normalizedName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "bankAccountLast4": { "type": "string", "maxLength": 8 },
+        "bankAccountHash": { "type": "string", "maxLength": 128 },
+        "bankIfsc": { "type": "string", "maxLength": 16 },
+        "bankConfirmedBy": { "type": "string", "maxLength": 128 },
+        "bankConfirmedNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "companyId",
+        "name",
+        "normalizedName",
+        "gstin",
+        "bankName",
+        "bankAccountLast4",
+        "bankAccountHash",
+        "bankIfsc",
+        "bankConfirmedBy",
+        "bankConfirmedNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PurchaseOrder": {
+      "title": "Purchase Order",
+      "description": "Order details added manually by the shop so invoices can be verified for price and received quantity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poNumber": { "type": "string", "maxLength": 64 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "normalizedSupplier": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "itemDescription": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "orderedQty": { "type": "number" },
+        "receivedQty": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "companyId",
+        "poNumber",
+        "supplierName",
+        "normalizedSupplier",
+        "itemDescription",
+        "orderedQty",
+        "receivedQty",
+        "unitPrice",
+        "gstRate",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Extracted supplier invoice and its deterministic verification results.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["camera", "photo", "pdf"] },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "normalizedSupplier": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "supplierGstin": { "type": "string", "maxLength": 15 },
+        "invoiceNumber": { "type": "string", "maxLength": 80 },
+        "normalizedInvoiceNumber": { "type": "string", "maxLength": 80 },
+        "poNumber": { "type": "string", "maxLength": 64 },
+        "invoiceDate": { "type": "string", "maxLength": 40 },
+        "currencySymbol": { "type": "string", "maxLength": 8 },
+        "subtotalAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "taxLabel": { "type": "string", "maxLength": 40 },
+        "totalAmount": { "type": "number" },
+        "extraAmount": { "type": "number" },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "bankAccountLast4": { "type": "string", "maxLength": 8 },
+        "bankAccountHash": { "type": "string", "maxLength": 128 },
+        "bankIfsc": { "type": "string", "maxLength": 16 },
+        "bankChangeConfirmed": { "type": "boolean" },
+        "severity": { "type": "string", "enum": ["ok", "check", "serious"] },
+        "issueType": { "type": "string", "enum": ["Price", "Quantity", "GST", "GSTIN", "Duplicate", "Bank change", "Math", "None"] },
+        "shortSummary": { "type": "string", "maxLength": 180 },
+        "headline": { "type": "string", "maxLength": 240 },
+        "headlineNote": { "type": "string", "maxLength": 240 },
+        "comparisonTitle": { "type": "string", "maxLength": 180 },
+        "expectedLabel": { "type": "string", "maxLength": 80 },
+        "expectedValue": { "type": "string", "maxLength": 120 },
+        "actualLabel": { "type": "string", "maxLength": 80 },
+        "actualValue": { "type": "string", "maxLength": 120 },
+        "linkedOrderId": { "type": "string", "maxLength": 128 },
+        "checkedItems": { "type": "array" },
+        "notCheckedItems": { "type": "array" },
+        "lineItems": { "type": "array" },
+        "emailDraft": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "sent_back"] },
+        "handledBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "companyId",
+        "uploadedBy",
+        "sourceType",
+        "supplierName",
+        "normalizedSupplier",
+        "supplierGstin",
+        "invoiceNumber",
+        "normalizedInvoiceNumber",
+        "poNumber",
+        "invoiceDate",
+        "currencySymbol",
+        "subtotalAmount",
+        "taxAmount",
+        "taxRate",
+        "taxLabel",
+        "totalAmount",
+        "extraAmount",
+        "bankName",
+        "bankAccountLast4",
+        "bankAccountHash",
+        "bankIfsc",
+        "bankChangeConfirmed",
+        "severity",
+        "issueType",
+        "shortSummary",
+        "headline",
+        "headlineNote",
+        "comparisonTitle",
+        "expectedLabel",
+        "expectedValue",
+        "actualLabel",
+        "actualValue",
+        "linkedOrderId",
+        "checkedItems",
+        "notCheckedItems",
+        "lineItems",
+        "emailDraft",
+        "status",
+        "handledBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile (owner-only read/write)."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeamInvite" },
+      "description": "Email-addressed team invites readable by invited verified email or company owner."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Company workspace settings and metadata."
+    },
+    "/companies/{companyId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CompanyMember" },
+      "description": "Membership records deriving company access and roles."
+    },
+    "/companies/{companyId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Verified supplier profiles for GSTIN and bank change checks."
+    },
+    "/companies/{companyId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Optional purchase orders added for price and delivery checks."
+    },
+    "/companies/{companyId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Company invoice records and verification findings."
+    }
+  }
+}

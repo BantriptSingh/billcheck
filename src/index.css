@@ -1,0 +1,276 @@
+@import "tailwindcss";
+
+:root {
+  --color-background: #EBDCBD;
+  --color-on-background: #26324A;
+  --color-surface: #F6ECD6;
+  --color-on-surface: #26324A;
+  --color-surface-container: #EFE1C4;
+  --color-on-surface-variant: #3E4C68;
+  --color-primary: #26324A;
+  --color-on-primary: #F6ECD6;
+  --color-outline: #26324A;
+  --color-outline-subtle: #C4B38E;
+  --color-status-ok: #2F5D3A;
+  --color-on-status-ok: #FFFFFF;
+  --color-status-ok-bg: #E3EFE6;
+  --color-status-check: #7A4B00;
+  --color-on-status-check: #FFFFFF;
+  --color-status-check-bg: #F5E7CE;
+  --color-status-serious: #9B2C1F;
+  --color-on-status-serious: #FFFFFF;
+  --color-status-serious-bg: #F7E2DF;
+  --font-display: "Roboto Slab", Georgia, serif;
+  --font-body: "Lato", system-ui, -apple-system, sans-serif;
+  --grain-color: rgba(38, 50, 74, 0.03);
+  --grain-size: 12px;
+  --card-shadow: none;
+  --btn-shadow: none;
+}
+
+.theme-genz {
+  --color-background: #F4F1FF;
+  --color-on-background: #17152B;
+  --color-surface: #FFFFFF;
+  --color-on-surface: #17152B;
+  --color-surface-container: #EAE4FF;
+  --color-on-surface-variant: #464268;
+  --color-primary: #17152B;
+  --color-on-primary: #D9FF5B;
+  --color-outline: #17152B;
+  --color-outline-subtle: #CFC6F2;
+  --color-status-ok: #0E5A38;
+  --color-on-status-ok: #FFFFFF;
+  --color-status-ok-bg: #DDFCEB;
+  --color-status-check: #7C4400;
+  --color-on-status-check: #FFFFFF;
+  --color-status-check-bg: #FFF1CC;
+  --color-status-serious: #A31545;
+  --color-on-status-serious: #FFFFFF;
+  --color-status-serious-bg: #FFE0EA;
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-body: "Lato", system-ui, -apple-system, sans-serif;
+  --grain-color: rgba(23, 21, 43, 0.045);
+  --grain-size: 16px;
+  --card-shadow: 4px 4px 0px #17152B;
+  --btn-shadow: 3px 3px 0px #17152B;
+}
+
+@theme inline {
+  --color-background: var(--color-background);
+  --color-on-background: var(--color-on-background);
+  --color-surface: var(--color-surface);
+  --color-on-surface: var(--color-on-surface);
+  --color-surface-container: var(--color-surface-container);
+  --color-on-surface-variant: var(--color-on-surface-variant);
+  --color-primary: var(--color-primary);
+  --color-on-primary: var(--color-on-primary);
+  --color-outline: var(--color-outline);
+  --color-outline-subtle: var(--color-outline-subtle);
+  --color-status-ok: var(--color-status-ok);
+  --color-on-status-ok: var(--color-on-status-ok);
+  --color-status-ok-bg: var(--color-status-ok-bg);
+  --color-status-check: var(--color-status-check);
+  --color-on-status-check: var(--color-on-status-check);
+  --color-status-check-bg: var(--color-status-check-bg);
+  --color-status-serious: var(--color-status-serious);
+  --color-on-status-serious: var(--color-on-status-serious);
+  --color-status-serious-bg: var(--color-status-serious-bg);
+
+  --font-display: var(--font-display);
+  --font-headline: var(--font-display);
+  --font-title: var(--font-body);
+  --font-body: var(--font-body);
+  --font-label: var(--font-body);
+
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --spacing-xl: 32px;
+  --spacing-2xl: 48px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-background);
+    color: var(--color-on-background);
+    font-family: var(--font-body);
+    background-image: radial-gradient(var(--grain-color) 1px, transparent 0);
+    background-size: var(--grain-size) var(--grain-size);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+}
+
+.icon-filled {
+  font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+}
+
+.text-display-lg {
+  font-size: 40px;
+  line-height: 48px;
+  letter-spacing: -0.5px;
+  font-weight: 700;
+}
+
+.text-display-lg-mobile {
+  font-size: 32px;
+  line-height: 38px;
+  letter-spacing: -0.25px;
+  font-weight: 700;
+}
+
+.text-headline-lg {
+  font-size: 32px;
+  line-height: 38px;
+  letter-spacing: -0.25px;
+  font-weight: 700;
+}
+
+.text-headline-lg-mobile {
+  font-size: 28px;
+  line-height: 34px;
+  letter-spacing: -0.25px;
+  font-weight: 700;
+}
+
+.text-title-lg {
+  font-size: 24px;
+  line-height: 30px;
+  letter-spacing: 0px;
+  font-weight: 700;
+}
+
+.text-title-md {
+  font-size: 20px;
+  line-height: 28px;
+  letter-spacing: 0px;
+  font-weight: 700;
+}
+
+.text-body-lg {
+  font-size: 18px;
+  line-height: 26px;
+  letter-spacing: 0px;
+  font-weight: 400;
+}
+
+.text-body-md {
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: 0px;
+  font-weight: 400;
+}
+
+.text-label-lg {
+  font-size: 16px;
+  line-height: 20px;
+  letter-spacing: 0px;
+  font-weight: 700;
+}
+
+.text-label-md {
+  font-size: 16px;
+  line-height: 20px;
+  letter-spacing: 0px;
+  font-weight: 600;
+}
+
+.text-label-sm {
+  font-size: 14px;
+  line-height: 18px;
+  letter-spacing: 0px;
+  font-weight: 600;
+}
+
+.theme-genz .card-pop {
+  box-shadow: var(--card-shadow);
+}
+
+.theme-genz .btn-pop {
+  box-shadow: var(--btn-shadow);
+}
+
+.theme-genz .btn-pop:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0px var(--color-outline);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes panel-slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-slide-up {
+  from {
+    transform: translateY(100%);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-panel-in {
+  animation: panel-slide-in 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.animate-sheet-up {
+  animation: sheet-slide-up 220ms cubic-bezier(0.2, 0, 0, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: fade-in 180ms ease-out forwards;
+}

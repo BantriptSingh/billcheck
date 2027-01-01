@@ -1,0 +1,173 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Checking Invoice — BillCheck</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="85b828ddbc1b3ed9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#EBDCBD',
+        'on-background': '#26324A',
+        'surface': '#F6ECD6',
+        'on-surface': '#26324A',
+        'surface-container': '#EFE1C4',
+        'on-surface-variant': '#3E4C68',
+        'primary': '#26324A',
+        'on-primary': '#F6ECD6',
+        'outline': '#26324A',
+        'outline-subtle': '#C4B38E',
+        'status-ok': '#2F5D3A',
+        'on-status-ok': '#FFFFFF',
+        'status-ok-bg': '#E3EFE6',
+        'status-check': '#7A4B00',
+        'on-status-check': '#FFFFFF',
+        'status-check-bg': '#F5E7CE',
+        'status-serious': '#9B2C1F',
+        'on-status-serious': '#FFFFFF',
+        'status-serious-bg': '#F7E2DF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+      },
+      fontFamily: {
+        'display': ['"Roboto Slab"', 'sans-serif'],
+        'headline': ['"Roboto Slab"', 'sans-serif'],
+        'title': ['"Lato"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'title-lg': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'label-md': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    .paper-grain { background-image: radial-gradient(rgba(38, 50, 74, 0.03) 1px, transparent 0); background-size: 12px 12px; }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body paper-grain">
+  <div class="min-h-screen flex">
+    <!-- Slim Left Navigation Bar -->
+    <aside class="w-[220px] shrink-0 min-h-screen bg-surface border-r border-outline p-lg flex flex-col justify-between">
+      <div class="flex flex-col gap-xl">
+        <span data-design-text-token="title-lg" class="font-headline text-title-lg text-on-surface">BillCheck</span>
+        <nav class="flex flex-col gap-sm" aria-label="Main navigation">
+          <a href="#" class="flex items-center gap-md px-md py-md rounded-lg bg-primary text-on-primary">
+            <span class="material-symbols-outlined text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">receipt_long</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Invoices</span>
+          </a>
+          <a href="#" class="flex items-center gap-md px-md py-md rounded-lg text-on-surface-variant hover:bg-surface-container">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">bar_chart</span>
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Summary</span>
+          </a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="flex-1 flex flex-col">
+      <!-- Top Bar -->
+      <header class="px-2xl pt-lg pb-md flex items-center justify-end">
+        <div class="inline-flex items-center p-xs rounded-full bg-surface border border-outline" role="group" aria-label="Theme mode">
+          <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-primary text-on-primary font-label text-label-sm">Clear</span>
+          <span data-design-text-token="label-sm" class="px-md py-xs rounded-full text-on-surface-variant font-label text-label-sm">Gen Z</span>
+        </div>
+      </header>
+
+      <main class="flex-1 px-2xl pt-xl pb-2xl max-w-2xl w-full flex flex-col gap-xl">
+        <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-background">
+          Checking invoice
+        </h1>
+
+        <section class="bg-surface border border-outline rounded-lg p-xl flex flex-col" aria-label="Checking steps">
+          <div class="flex items-center justify-between gap-md py-md border-b border-outline-subtle">
+            <div class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-status-ok text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+              <span data-design-text-token="body-lg" class="font-body text-body-lg text-on-surface">Read the invoice</span>
+            </div>
+            <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-status-ok-bg text-status-ok border border-status-ok font-label text-label-sm">OK</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-md py-md border-b border-outline-subtle">
+            <div class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-status-ok text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+              <span data-design-text-token="body-lg" class="font-body text-body-lg text-on-surface">Found order PO-1042</span>
+            </div>
+            <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-status-ok-bg text-status-ok border border-status-ok font-label text-label-sm">OK</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-md py-md border-b border-outline-subtle">
+            <div class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-status-ok text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+              <span data-design-text-token="body-lg" class="font-body text-body-lg text-on-surface">Checked goods received</span>
+            </div>
+            <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-status-ok-bg text-status-ok border border-status-ok font-label text-label-sm">OK</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-md py-md border-b border-outline-subtle">
+            <div class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-status-ok text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+              <span data-design-text-token="body-lg" class="font-body text-body-lg text-on-surface">Checked GST</span>
+            </div>
+            <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-status-ok-bg text-status-ok border border-status-ok font-label text-label-sm">OK</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-md py-md">
+            <div class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-status-check text-title-md" aria-hidden="true">pending</span>
+              <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Comparing prices</span>
+            </div>
+            <span data-design-text-token="label-sm" class="px-md py-xs rounded-full bg-status-check-bg text-status-check border border-status-check font-label text-label-sm">Check</span>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+
+</body></html>

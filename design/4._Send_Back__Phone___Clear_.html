@@ -1,0 +1,144 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Send Back — BillCheck</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="85b828ddbc1b3ed9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#EBDCBD',
+        'on-background': '#26324A',
+        'surface': '#F6ECD6',
+        'on-surface': '#26324A',
+        'surface-container': '#EFE1C4',
+        'on-surface-variant': '#3E4C68',
+        'primary': '#26324A',
+        'on-primary': '#F6ECD6',
+        'outline': '#26324A',
+        'outline-subtle': '#C4B38E',
+        'status-ok': '#2F5D3A',
+        'on-status-ok': '#FFFFFF',
+        'status-ok-bg': '#E3EFE6',
+        'status-check': '#7A4B00',
+        'on-status-check': '#FFFFFF',
+        'status-check-bg': '#F5E7CE',
+        'status-serious': '#9B2C1F',
+        'on-status-serious': '#FFFFFF',
+        'status-serious-bg': '#F7E2DF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+      },
+      fontFamily: {
+        'display': ['"Roboto Slab"', 'sans-serif'],
+        'headline': ['"Roboto Slab"', 'sans-serif'],
+        'title': ['"Lato"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'title-lg': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'label-md': ['16px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Slab:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    .paper-grain { background-image: radial-gradient(rgba(38, 50, 74, 0.03) 1px, transparent 0); background-size: 12px 12px; }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body paper-grain">
+  <div class="min-h-screen relative flex flex-col justify-end max-w-[390px] mx-auto">
+    <!-- Dimmed Underlying Screen 3 Preview -->
+    <div class="px-lg pt-lg pb-2xl flex flex-col gap-lg opacity-40 pointer-events-none" aria-hidden="true">
+      <div class="flex items-center justify-between">
+        <span class="font-label text-label-lg">Invoices</span>
+        <span class="px-sm py-xs rounded-full bg-surface border border-outline text-label-sm">Clear | Gen Z</span>
+      </div>
+      <div>
+        <p class="font-headline text-title-lg">Sharma Steel Traders</p>
+        <p class="font-display text-display-lg-mobile tabular-nums">Total: ₹2,36,000</p>
+      </div>
+      <div class="bg-status-serious-bg border border-status-serious rounded-lg p-lg">
+        <p class="font-headline text-headline-lg-mobile text-status-serious">You are being charged ₹40,000 extra</p>
+      </div>
+    </div>
+
+    <!-- Scrim -->
+    <div class="fixed inset-0 bg-primary/40 max-w-[390px] mx-auto" aria-hidden="true"></div>
+
+    <!-- Bottom Sheet -->
+    <section role="dialog" aria-modal="true" aria-labelledby="sheet-title" class="relative z-10 bg-surface border-t-2 border-outline rounded-t-xl p-lg flex flex-col gap-lg">
+      <div class="flex items-center justify-between gap-md">
+        <h1 id="sheet-title" data-design-text-token="headline-lg-mobile" class="font-headline text-headline-lg-mobile text-on-surface">
+          Email to supplier
+        </h1>
+        <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Close" class="inline-flex items-center justify-center w-11 h-11 rounded-full bg-surface text-on-surface border border-outline-subtle hover:bg-surface-container">
+          <span class="material-symbols-outlined text-title-md">close</span>
+        </button>
+      </div>
+
+      <div class="flex flex-col gap-xs">
+        <label for="supplier-email" data-design-text-token="label-md" class="font-label text-label-md text-on-surface-variant">
+          To: Sharma Steel Traders
+        </label>
+        <textarea id="supplier-email" rows="7" class="w-full rounded-lg bg-background border border-outline p-md font-body text-body-md text-on-background focus:border-outline focus:ring-1 focus:ring-outline">Hi Sharma Steel Traders,
+
+We checked your invoice for Steel brackets (100 pieces, total ₹2,36,000).
+
+Our order PO-1042 price is ₹1,600 each, but the invoice says ₹2,000 each. Please correct the price from ₹2,000 to ₹1,600 and send an updated invoice.
+
+Thank you.</textarea>
+      </div>
+
+      <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full inline-flex items-center justify-center min-h-[52px] px-lg py-md rounded-full bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:opacity-90">
+        <span data-design-text-token="label-lg">Copy email and send back</span>
+      </button>
+    </section>
+  </div>
+
+
+</body></html>

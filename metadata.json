@@ -1,0 +1,6 @@
+{
+  "name": "BillCheck",
+  "description": "Check supplier invoices quickly for overcharges, missing items, GST errors, and bank account changes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
