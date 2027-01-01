@@ -1,6 +1,7 @@
 import type {
   CheckingStepRecord,
   CompanySettingsV2,
+  InvoiceLineItemV2,
   InvoiceStatusV2,
   InvoiceV2,
   MemberRole,
@@ -31,6 +32,7 @@ export type ScreenName =
 export type {
   CheckingStepRecord,
   CompanySettingsV2,
+  InvoiceLineItemV2,
   InvoiceStatusV2,
   InvoiceV2,
   MemberRole,
@@ -57,6 +59,7 @@ export interface Company extends CompanySettingsV2 {
   name: string;
   ownerUid: string;
   gstin: string;
+  memberCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -83,5 +86,11 @@ export interface TeamInvite {
 }
 
 export interface InvoiceRecord extends InvoiceV2 {
+  fileMimeType?: string;
+  fileSizeBytes?: number;
+  pageCount?: number;
+  bankConfirmedBy?: string;
+  bankConfirmedAt?: string;
+  decidedAt?: string;
   sessionPreviewUrl?: string;
 }

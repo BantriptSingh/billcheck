@@ -21,6 +21,7 @@ const EXTRACT_INVOICE_SCHEMA = {
     invoiceNumber: { type: 'string' },
     poNumber: { type: 'string', description: 'Purchase order number if printed, else empty string.' },
     invoiceDate: { type: 'string', description: 'Invoice date in YYYY-MM-DD format if readable, else empty string.' },
+    dueDate: { type: 'string', description: 'Payment due date in YYYY-MM-DD format if printed, else empty string.' },
     currencySymbol: { type: 'string', description: 'Currency symbol such as ₹, $, £, or €.' },
     placeOfSupplyStateCode: {
       type: 'string',
@@ -63,6 +64,7 @@ const EXTRACT_INVOICE_SCHEMA = {
     'invoiceNumber',
     'poNumber',
     'invoiceDate',
+    'dueDate',
     'currencySymbol',
     'placeOfSupplyStateCode',
     'subtotalRupees',
@@ -169,6 +171,7 @@ export async function extractInvoiceWithGemini(
     invoiceNumber: String(parsed.invoiceNumber || '').trim().slice(0, 80),
     poNumber: String(parsed.poNumber || '').trim().slice(0, 64),
     invoiceDate: normalizeDateIso(String(parsed.invoiceDate || '')),
+    dueDate: normalizeDateIso(String(parsed.dueDate || '')),
     currencySymbol: String(parsed.currencySymbol || '₹').slice(0, 8),
     placeOfSupplyStateCode: String(parsed.placeOfSupplyStateCode || '').replace(/\D/g, '').slice(0, 2),
     subtotalPaise: Math.max(0, rupeesToPaise(Number(parsed.subtotalRupees) || 0)),

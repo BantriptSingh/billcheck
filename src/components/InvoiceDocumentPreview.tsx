@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { InvoiceRecord } from '../types/invoice';
 import { formatPaise } from '../lib/verification';
-import { fetchAuthorizedFileObjectUrl } from '../lib/apiClient';
+import { loadInvoiceFileSnapshot } from '../lib/firestoreService';
 
 interface InvoiceDocumentPreviewProps {
   invoice: InvoiceRecord;
@@ -32,7 +32,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
   const [imageFailed, setImageFailed] = useState(false);
   const [openingFile, setOpeningFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [authorizedUrl, setAuthorizedUrl] = useState<string | null>(null);
+  const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setImageFailed(false);
@@ -45,28 +45,22 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
       !invoice.companyId ||
       !invoice.id
     ) {
-      setAuthorizedUrl(null);
+      setSnapshotUrl(null);
       return;
     }
 
     let cancelled = false;
-    let createdUrl: string | null = null;
     setOpeningFile(true);
 
-    void fetchAuthorizedFileObjectUrl(
-      `/api/invoices/${encodeURIComponent(invoice.id)}/file?companyId=${encodeURIComponent(invoice.companyId)}`
-    )
-      .then(({ url }) => {
-        if (cancelled) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        createdUrl = url;
-        setAuthorizedUrl(url);
-      })
-      .catch((err) => {
+    void loadInvoiceFileSnapshot(invoice.companyId, invoice.id)
+      .then((snap) => {
         if (!cancelled) {
-          setFileError(err instanceof Error ? err.message : 'Could not open the original photo.');
+          setSnapshotUrl(snap?.dataUrl || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFileError('Could not load the saved invoice photo.');
         }
       })
       .finally(() => {
@@ -75,13 +69,10 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
 
     return () => {
       cancelled = true;
-      if (createdUrl) {
-        URL.revokeObjectURL(createdUrl);
-      }
     };
   }, [invoice.id, invoice.companyId, invoice.storagePath, invoice.sessionPreviewUrl, invoice.sourceType]);
 
-  const previewUrl = authorizedUrl || invoice.sessionPreviewUrl;
+  const previewUrl = snapshotUrl || invoice.sessionPreviewUrl;
   const showSessionImage =
     Boolean(previewUrl) &&
     invoice.sourceType !== 'pdf' &&
@@ -91,20 +82,22 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
     setOpeningFile(true);
     setFileError(null);
     try {
-      const { url } = await fetchAuthorizedFileObjectUrl(
-        `/api/invoices/${encodeURIComponent(invoice.id)}/file?companyId=${encodeURIComponent(invoice.companyId)}`
-      );
-      setAuthorizedUrl(url);
+      const snap = await loadInvoiceFileSnapshot(invoice.companyId, invoice.id);
+      if (!snap?.dataUrl) {
+        setFileError('No saved file preview is available for this invoice.');
+        return;
+      }
+      setSnapshotUrl(snap.dataUrl);
       if (invoice.sourceType === 'pdf') {
         const a = document.createElement('a');
-        a.href = url;
+        a.href = snap.dataUrl;
         a.download = `${invoice.invoiceNumber || invoice.id}.pdf`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
       }
-    } catch (err) {
-      setFileError(err instanceof Error ? err.message : 'Could not open the original file.');
+    } catch {
+      setFileError('Could not open the saved file.');
     } finally {
       setOpeningFile(false);
     }

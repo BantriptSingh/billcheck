@@ -1,10 +1,8 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { cert, getApp, getApps, initializeApp, applicationDefault, type App } from 'firebase-admin/app';
+import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
-import { getStorage } from 'firebase-admin/storage';
 
 interface AppletConfig {
   projectId?: string;
@@ -25,53 +23,25 @@ const appletCfg = readAppletConfig();
 
 export const FIREBASE_PROJECT_ID =
   process.env.FIREBASE_PROJECT_ID || appletCfg.projectId || '';
-export const FIRESTORE_DATABASE_ID =
-  process.env.FIRESTORE_DATABASE_ID || appletCfg.firestoreDatabaseId || '(default)';
-export const STORAGE_BUCKET =
-  process.env.FIREBASE_STORAGE_BUCKET || appletCfg.storageBucket || '';
 
 let cachedApp: App | null = null;
 
-export function getAdminApp(): App {
+/**
+ * Initialize Firebase Admin with projectId ONLY for stateless Firebase ID token verification.
+ * verifyIdToken(token, false) uses Google public JWKS keys and requires no IAM permissions,
+ * so it works on both Starter Tier and user-owned Firebase projects.
+ */
+export function getTokenVerifierApp(): App {
   if (cachedApp) return cachedApp;
   if (getApps().length > 0) {
     cachedApp = getApp();
     return cachedApp;
   }
-
-  const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (rawServiceAccount) {
-    const parsed = JSON.parse(rawServiceAccount) as Record<string, string>;
-    cachedApp = initializeApp({
-      credential: cert(parsed),
-      projectId: parsed.project_id || FIREBASE_PROJECT_ID || undefined,
-      storageBucket: STORAGE_BUCKET || undefined,
-    });
-    return cachedApp;
+  if (!FIREBASE_PROJECT_ID || FIREBASE_PROJECT_ID === 'remixed-project-id') {
+    throw new Error('FIREBASE_PROJECT_ID_MISSING');
   }
-
-  cachedApp = initializeApp({
-    credential: applicationDefault(),
-    projectId: FIREBASE_PROJECT_ID || undefined,
-    storageBucket: STORAGE_BUCKET || undefined,
-  });
+  cachedApp = initializeApp({ projectId: FIREBASE_PROJECT_ID });
   return cachedApp;
-}
-
-export function getAdminDb() {
-  const app = getAdminApp();
-  if (FIRESTORE_DATABASE_ID && FIRESTORE_DATABASE_ID !== '(default)') {
-    return getFirestore(app, FIRESTORE_DATABASE_ID);
-  }
-  return getFirestore(app);
-}
-
-export function getAdminAuth() {
-  return getAuth(getAdminApp());
-}
-
-export function getAdminStorage() {
-  return getStorage(getAdminApp());
 }
 
 export interface AuthenticatedCaller {
@@ -80,13 +50,15 @@ export interface AuthenticatedCaller {
   displayName: string;
 }
 
-export async function verifyBearerUser(authHeader: string | undefined): Promise<AuthenticatedCaller | null> {
+export async function verifyBearerUser(
+  authHeader: string | undefined
+): Promise<AuthenticatedCaller | null> {
   const raw = String(authHeader || '');
   const token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : '';
   if (!token) return null;
 
   try {
-    const decoded = await getAdminAuth().verifyIdToken(token, false);
+    const decoded = await getAuth(getTokenVerifierApp()).verifyIdToken(token, false);
     if (!decoded.uid || !decoded.email || decoded.email_verified !== true) {
       return null;
     }
@@ -100,11 +72,17 @@ export async function verifyBearerUser(authHeader: string | undefined): Promise<
   }
 }
 
+/**
+ * Compute a keyed HMAC-SHA256 hash and last 4 characters of a bank account number.
+ * Raw bank account numbers are never returned to Firestore.
+ */
 export function hmacBankAccount(rawAccount: string): { last4: string; hmac: string } {
   const digits = String(rawAccount || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   if (!digits) return { last4: '', hmac: '' };
 
-  const secret = process.env.BANK_HMAC_SECRET?.trim();
+  const secret =
+    process.env.BANK_HMAC_SECRET?.trim() ||
+    (FIREBASE_PROJECT_ID ? `billcheck-hmac:${FIREBASE_PROJECT_ID}` : '');
   if (!secret) {
     throw new Error('BANK_HMAC_SECRET_MISSING');
   }

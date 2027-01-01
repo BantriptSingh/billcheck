@@ -93,6 +93,8 @@ export interface SupplierV2 {
   name: string;
   normalizedName: string;
   gstin: string;
+  phone?: string;
+  mergedIntoSupplierId?: string;
   bankName: string;
   bankAccountLast4: string;
   bankAccountHmac: string;
@@ -146,6 +148,9 @@ export interface VerificationProblem {
   title: string;
   detail: string;
   extraPaise: number;
+  invoiceItemDesc?: string;
+  suggestedOrderItemId?: string;
+  suggestedOrderItemDesc?: string;
 }
 
 export interface CheckingStepRecord {
@@ -172,9 +177,11 @@ export interface InvoiceV2 {
   financialYear: string;
   poNumber: string;
   invoiceDate: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
   currencySymbol: string;
   placeOfSupplyStateCode: string;
   lineItems: InvoiceLineItemV2[];
+  confirmedItemMatches?: Record<string, string>;
   subtotalPaise: number;
   cgstPaise: number;
   sgstPaise: number;
@@ -209,6 +216,9 @@ export interface InvoiceV2 {
   decisionBy: string;
   decisionReason: string;
   uniqueApprovalKey: string;
+  paidAt?: string;
+  paymentReference?: string;
+  paidBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -221,6 +231,7 @@ export interface ExtractedInvoiceV2 {
   invoiceNumber: string;
   poNumber: string;
   invoiceDate: string; // YYYY-MM-DD or raw
+  dueDate?: string; // YYYY-MM-DD or raw
   currencySymbol: string;
   placeOfSupplyStateCode: string;
   lineItems: InvoiceLineItemV2[];
@@ -369,12 +380,19 @@ function levenshtein(a: string, b: string): number {
   return dp[n];
 }
 
-function findOrderItemMatch(
+export function findOrderItemMatch(
   invDesc: string,
-  orderItems: OrderItemV2[]
+  orderItems: OrderItemV2[],
+  confirmedItemMatches?: Record<string, string>
 ): { item: OrderItemV2; uncertain: boolean } | null {
   const invNorm = normalizeItemName(invDesc);
   if (!invNorm) return null;
+
+  const confirmedId = confirmedItemMatches?.[invNorm];
+  if (confirmedId) {
+    const confirmed = orderItems.find((oi) => oi.itemId === confirmedId);
+    if (confirmed) return { item: confirmed, uncertain: false };
+  }
 
   const exact = orderItems.find((oi) => normalizeItemName(oi.description) === invNorm);
   if (exact) return { item: exact, uncertain: false };
@@ -459,17 +477,195 @@ export function matchSupplier(
   gstin: string,
   suppliers: SupplierV2[]
 ): SupplierV2 | null {
+  const active = suppliers.filter((s) => !s.mergedIntoSupplierId);
   const cleanGstin = (gstin || '').trim().toUpperCase();
   if (cleanGstin) {
-    const byGstin = suppliers.find((s) => (s.gstin || '').trim().toUpperCase() === cleanGstin);
+    const byGstin = active.find((s) => (s.gstin || '').trim().toUpperCase() === cleanGstin);
     if (byGstin) return byGstin;
   }
   const norm = normalizeSupplierName(name);
   if (norm) {
-    const byName = suppliers.find((s) => (s.normalizedName || normalizeSupplierName(s.name)) === norm);
+    const byName = active.find((s) => (s.normalizedName || normalizeSupplierName(s.name)) === norm);
     if (byName) return byName;
   }
   return null;
+}
+
+export interface SimilarSupplierPair {
+  primary: SupplierV2;
+  duplicate: SupplierV2;
+  reason: string;
+}
+
+export function findSimilarSuppliers(suppliers: SupplierV2[]): SimilarSupplierPair[] {
+  const active = suppliers.filter((s) => !s.mergedIntoSupplierId);
+  const pairs: SimilarSupplierPair[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i];
+      const b = active[j];
+      const key = a.id < b.id ? `${a.id}::${b.id}` : `${b.id}::${a.id}`;
+      if (seen.has(key)) continue;
+
+      const normA = a.normalizedName || normalizeSupplierName(a.name);
+      const normB = b.normalizedName || normalizeSupplierName(b.name);
+      const singA = singularizeItemName(normA);
+      const singB = singularizeItemName(normB);
+      const gstA = (a.gstin || '').trim().toUpperCase();
+      const gstB = (b.gstin || '').trim().toUpperCase();
+
+      let reason = '';
+      if (gstA && gstB && gstA === gstB) {
+        reason = `Both have GSTIN ${gstA}`;
+      } else if (gstA.length === 15 && gstB.length === 15 && gstA.slice(2, 12) === gstB.slice(2, 12)) {
+        reason = 'Same PAN inside GSTIN';
+      } else if (normA && normB && (normA === normB || singA === singB)) {
+        reason = 'Same normalized company name';
+      } else if (normA.length >= 5 && normB.length >= 5 && levenshtein(normA, normB) <= 2) {
+        reason = 'Very similar supplier name';
+      } else if (
+        normA.length >= 6 &&
+        normB.length >= 6 &&
+        (normA.includes(normB) || normB.includes(normA))
+      ) {
+        reason = 'One supplier name contains the other';
+      }
+
+      if (reason) {
+        seen.add(key);
+        // Prefer the supplier with verified bank or GSTIN as primary
+        const scoreA = (a.bankAccountLast4 ? 2 : 0) + (a.gstin ? 1 : 0) + (a.phone ? 1 : 0);
+        const scoreB = (b.bankAccountLast4 ? 2 : 0) + (b.gstin ? 1 : 0) + (b.phone ? 1 : 0);
+        const primary = scoreB > scoreA ? b : a;
+        const duplicate = primary === a ? b : a;
+        pairs.push({ primary, duplicate, reason });
+      }
+    }
+  }
+  return pairs;
+}
+
+export interface SupplierTrustScore {
+  ready: boolean;
+  score: number | null;
+  label: string;
+  reasons: string[];
+}
+
+export function computeSupplierTrustScore(
+  supplier: SupplierV2,
+  supplierInvoices: InvoiceV2[]
+): SupplierTrustScore {
+  const checked = supplierInvoices.filter((inv) => !inv.archived && inv.status !== 'checking');
+  if (checked.length < 2) {
+    return {
+      ready: false,
+      score: null,
+      label: 'Not enough data yet',
+      reasons: ['Needs at least 2 checked invoices to calculate a reliability score.'],
+    };
+  }
+
+  let score = 100;
+  const reasons: string[] = [];
+
+  const cleanCount = checked.filter(
+    (inv) => !(inv.problems || []).some((p) => p.severity === 'serious')
+  ).length;
+  const seriousInvoices = checked.length - cleanCount;
+  const overchargeCount = checked.filter((inv) =>
+    (inv.problems || []).some((p) => p.code === 'PRICE_OVERCHARGE' || p.code === 'QTY_EXCEEDS_RECEIVED')
+  ).length;
+  const duplicateCount = checked.filter((inv) =>
+    (inv.problems || []).some((p) => p.code === 'DUPLICATE_INVOICE')
+  ).length;
+  const bankChanges = checked.filter((inv) =>
+    (inv.problems || []).some((p) => p.code === 'BANK_ACCOUNT_CHANGED')
+  ).length;
+
+  const seriousRatio = seriousInvoices / checked.length;
+  score -= Math.round(seriousRatio * 45);
+  score -= Math.min(20, overchargeCount * 8);
+  score -= Math.min(20, duplicateCount * 10);
+  score -= Math.min(15, bankChanges * 10);
+  if (!supplier.bankAccountLast4) score -= 5;
+  score = Math.max(0, Math.min(100, score));
+
+  reasons.push(`${cleanCount} of ${checked.length} checked invoices had no serious issues`);
+  if (overchargeCount > 0) {
+    reasons.push(`${overchargeCount} ${overchargeCount === 1 ? 'invoice' : 'invoices'} had a price or quantity overcharge`);
+  }
+  if (duplicateCount > 0) {
+    reasons.push(`${duplicateCount} possible duplicate ${duplicateCount === 1 ? 'bill' : 'bills'} flagged`);
+  }
+  if (bankChanges > 0) {
+    reasons.push(`${bankChanges} unverified bank account ${bankChanges === 1 ? 'change' : 'changes'} flagged`);
+  }
+  if (supplier.bankAccountLast4) {
+    reasons.push(`Verified bank ending in ${supplier.bankAccountLast4} on file`);
+  } else {
+    reasons.push('Bank account not verified yet');
+  }
+
+  const label = score >= 85 ? 'Reliable' : score >= 60 ? 'Watch closely' : 'High risk';
+  return { ready: true, score, label, reasons };
+}
+
+function escapeCsvCell(raw: string): string {
+  const s = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  if (/[",]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function buildNeftPayoutCsv(invoices: InvoiceV2[], suppliers: SupplierV2[]): string {
+  const headers = [
+    'Beneficiary Name',
+    'Supplier GSTIN',
+    'Invoice Number',
+    'Invoice Date',
+    'Due Date',
+    'Amount (INR)',
+    'Bank Name',
+    'Account Last 4',
+    'IFSC',
+    'Payment Mode',
+    'Remarks',
+  ];
+
+  const rows = invoices.map((inv) => {
+    const sup =
+      suppliers.find((s) => s.id === inv.supplierId) ||
+      matchSupplier(inv.supplierName, inv.supplierGstin, suppliers);
+    const amountInr = new Decimal(Math.max(0, Math.round(inv.totalPaise || 0))).div(100).toFixed(2);
+    const mode = (inv.totalPaise || 0) >= 20000000 ? 'RTGS' : 'NEFT';
+    const bankName = sup?.bankName || inv.bankName || '';
+    const last4 = sup?.bankAccountLast4 || inv.bankAccountLast4 || '';
+    const ifsc = sup?.bankIfsc || inv.bankIfsc || '';
+    const remarks = `INV ${inv.invoiceNumber || inv.id}`;
+
+    return [
+      inv.supplierName || sup?.name || '',
+      inv.supplierGstin || sup?.gstin || '',
+      inv.invoiceNumber || '',
+      inv.invoiceDate || '',
+      inv.dueDate || '',
+      amountInr,
+      bankName,
+      last4 ? `XXXX${last4}` : '',
+      ifsc,
+      mode,
+      remarks,
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+
+  return [headers.join(','), ...rows].join('\n');
 }
 
 export interface DuplicateMatch {
@@ -593,6 +789,7 @@ export function evaluateInvoiceV2(params: {
   currentInvoiceId?: string;
   linkedOrderId?: string;
   bankChangeConfirmed?: boolean;
+  confirmedItemMatches?: Record<string, string>;
 }): VerificationResultV2 {
   const {
     extracted,
@@ -605,6 +802,7 @@ export function evaluateInvoiceV2(params: {
     currentInvoiceId,
     linkedOrderId,
     bankChangeConfirmed = false,
+    confirmedItemMatches,
   } = params;
 
   const sym = extracted.currencySymbol || '₹';
@@ -1093,7 +1291,7 @@ export function evaluateInvoiceV2(params: {
     const qtyByOrderItem = new Map<string, { poItem: OrderItemV2; totalQty: Decimal }>();
 
     for (const invLine of extracted.lineItems) {
-      const match = findOrderItemMatch(invLine.description, matchedOrder.items);
+      const match = findOrderItemMatch(invLine.description, matchedOrder.items, confirmedItemMatches);
       if (!match) {
         orderItemsOk = false;
         problems.push({
@@ -1102,6 +1300,7 @@ export function evaluateInvoiceV2(params: {
           title: 'Item not on purchase order',
           detail: `"${invLine.description}" is billed on the invoice but missing from order ${matchedOrder.poNumber}`,
           extraPaise: Math.max(0, invLine.amountPaise || 0),
+          invoiceItemDesc: invLine.description,
         });
         continue;
       }
@@ -1115,6 +1314,9 @@ export function evaluateInvoiceV2(params: {
           title: 'Confirm item name match',
           detail: `Invoice says "${invLine.description}", order says "${poItem.description}" — please confirm they are the same item`,
           extraPaise: 0,
+          invoiceItemDesc: invLine.description,
+          suggestedOrderItemId: poItem.itemId,
+          suggestedOrderItemDesc: poItem.description,
         });
       }
 

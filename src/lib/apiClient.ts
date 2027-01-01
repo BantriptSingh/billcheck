@@ -8,6 +8,15 @@ export async function getFreshIdToken(): Promise<string> {
   return user.getIdToken();
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export async function apiRequest<T = Record<string, unknown>>(
   path: string,
   options: {
@@ -39,7 +48,10 @@ export async function apiRequest<T = Record<string, unknown>>(
       data = JSON.parse(text) as Record<string, unknown>;
     } catch {
       if (!res.ok) {
-        throw new Error('The server returned an unexpected response. Please try again.');
+        throw new ApiHttpError(
+          'The server returned an unexpected response. Please try again.',
+          res.status
+        );
       }
     }
   }
@@ -48,7 +60,7 @@ export async function apiRequest<T = Record<string, unknown>>(
     const errMsg = typeof data.error === 'string' && data.error.trim()
       ? data.error
       : 'The server could not finish this request. Please try again.';
-    throw new Error(errMsg);
+    throw new ApiHttpError(errMsg, res.status);
   }
 
   return data as T;

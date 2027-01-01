@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
-import type { InvoiceRecord } from '../types/invoice';
+import type { InvoiceRecord, SupplierV2 } from '../types/invoice';
 import { paiseToRupeesString, rupeesToPaise } from '../lib/verification';
 
 interface DraftOrderItem {
@@ -12,38 +12,42 @@ interface DraftOrderItem {
   gstRate: string;
 }
 
+export interface SaveOrderInput {
+  poNumber: string;
+  supplierName: string;
+  supplierGstin: string;
+  items: Array<{
+    itemId: string;
+    description: string;
+    orderedQty: string;
+    unitPricePaise: number;
+    gstRate: number;
+  }>;
+  deliveredItems: Array<{
+    itemId: string;
+    deliveredQty: string;
+  }>;
+}
+
 interface AddOrderModalProps {
   open: boolean;
-  invoice: InvoiceRecord;
+  invoice: InvoiceRecord | null;
+  suppliers?: SupplierV2[];
   defaultGstRate: number;
   onClose: () => void;
-  onSave: (input: {
-    poNumber: string;
-    supplierName: string;
-    supplierGstin: string;
-    items: Array<{
-      itemId: string;
-      description: string;
-      orderedQty: string;
-      unitPricePaise: number;
-      gstRate: number;
-    }>;
-    deliveredItems: Array<{
-      itemId: string;
-      deliveredQty: string;
-    }>;
-  }) => Promise<void>;
+  onSave: (input: SaveOrderInput) => Promise<void>;
 }
 
 export function AddOrderModal({
   open,
   invoice,
+  suppliers = [],
   defaultGstRate,
   onClose,
   onSave,
 }: AddOrderModalProps) {
   const initialItems: DraftOrderItem[] =
-    invoice.lineItems.length > 0
+    invoice && invoice.lineItems.length > 0
       ? invoice.lineItems.map((li, idx) => ({
           itemId: `item-${idx + 1}`,
           description: li.description || '',
@@ -59,14 +63,19 @@ export function AddOrderModal({
             orderedQty: '',
             deliveredQty: '',
             unitPriceRupees: '',
-            gstRate: String(invoice.taxRate || defaultGstRate || 18),
+            gstRate: String(invoice?.taxRate || defaultGstRate || 18),
           },
         ];
 
-  const [poNumber, setPoNumber] = useState(invoice.poNumber || '');
+  const [supplierName, setSupplierName] = useState(invoice?.supplierName || '');
+  const [supplierGstin, setSupplierGstin] = useState(invoice?.supplierGstin || '');
+  const [poNumber, setPoNumber] = useState(invoice?.poNumber || '');
   const [items, setItems] = useState<DraftOrderItem[]>(initialItems);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeSuppliers = suppliers.filter((s) => !s.mergedIntoSupplierId);
+  const currencySymbol = invoice?.currencySymbol || '₹';
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +87,13 @@ export function AddOrderModal({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleSelectSavedSupplier = (supId: string) => {
+    const found = activeSuppliers.find((s) => s.id === supId);
+    if (!found) return;
+    setSupplierName(found.name);
+    if (found.gstin) setSupplierGstin(found.gstin);
+  };
 
   const updateItem = (idx: number, patch: Partial<DraftOrderItem>) => {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -92,7 +108,7 @@ export function AddOrderModal({
         orderedQty: '',
         deliveredQty: '',
         unitPriceRupees: '',
-        gstRate: String(invoice.taxRate || defaultGstRate || 18),
+        gstRate: String(invoice?.taxRate || defaultGstRate || 18),
       },
     ]);
   };
@@ -103,6 +119,11 @@ export function AddOrderModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const cleanSupplier = supplierName.trim();
+    if (!cleanSupplier) {
+      setError('Enter the supplier name for this order.');
+      return;
+    }
     if (items.length === 0 || items.some((i) => !i.description.trim())) {
       setError('Every order item needs a name.');
       return;
@@ -128,8 +149,8 @@ export function AddOrderModal({
     try {
       await onSave({
         poNumber: poNumber.trim(),
-        supplierName: invoice.supplierName,
-        supplierGstin: invoice.supplierGstin,
+        supplierName: cleanSupplier,
+        supplierGstin: supplierGstin.trim().toUpperCase(),
         items: mappedItems,
         deliveredItems,
       });
@@ -156,7 +177,7 @@ export function AddOrderModal({
       >
         <div className="flex items-center justify-between gap-md">
           <h2 id="add-order-title" className="font-headline text-title-lg text-on-surface">
-            Add the order
+            {invoice ? 'Add the order' : 'New purchase order'}
           </h2>
           <button
             type="button"
@@ -169,10 +190,67 @@ export function AddOrderModal({
         </div>
 
         <p className="font-body text-body-md text-on-surface-variant">
-          For {invoice.supplierName || 'this supplier'}. The server saves the order and delivery, then re-checks this invoice.
+          {invoice
+            ? `For ${invoice.supplierName || 'this supplier'}. Saves the order and received quantities, then re-checks this invoice.`
+            : 'Save agreed prices and quantities ahead of time. You can record partial deliveries anytime.'}
         </p>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-md">
+          {!invoice && (
+            <>
+              {activeSuppliers.length > 0 && (
+                <div className="flex flex-col gap-xs">
+                  <label htmlFor="po-saved-supplier" className="font-label text-label-sm text-on-surface">
+                    Pick saved supplier (optional)
+                  </label>
+                  <select
+                    id="po-saved-supplier"
+                    defaultValue=""
+                    onChange={(e) => handleSelectSavedSupplier(e.target.value)}
+                    className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background"
+                  >
+                    <option value="">Choose a saved supplier...</option>
+                    {activeSuppliers.map((sup) => (
+                      <option key={sup.id} value={sup.id}>
+                        {sup.name} {sup.gstin ? `(${sup.gstin})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-xs">
+                <label htmlFor="po-supplier-name" className="font-label text-label-sm text-on-surface">
+                  Supplier name
+                </label>
+                <input
+                  id="po-supplier-name"
+                  type="text"
+                  required
+                  value={supplierName}
+                  onChange={(e) => setSupplierName(e.target.value)}
+                  placeholder="Supplier business name"
+                  className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background"
+                />
+              </div>
+
+              <div className="flex flex-col gap-xs">
+                <label htmlFor="po-supplier-gstin" className="font-label text-label-sm text-on-surface">
+                  Supplier GSTIN (optional)
+                </label>
+                <input
+                  id="po-supplier-gstin"
+                  type="text"
+                  maxLength={15}
+                  value={supplierGstin}
+                  onChange={(e) => setSupplierGstin(e.target.value.toUpperCase())}
+                  placeholder="15-character GSTIN"
+                  className="w-full min-h-[48px] rounded-md bg-background mode-frame px-md font-body text-[16px] text-on-background uppercase"
+                />
+              </div>
+            </>
+          )}
+
           <div className="flex flex-col gap-xs">
             <label htmlFor="po-number" className="font-label text-label-sm text-on-surface">
               Order number (optional)
@@ -234,7 +312,7 @@ export function AddOrderModal({
 
                   <div className="flex flex-col gap-xs">
                     <label className="font-label text-label-sm text-on-surface-variant">
-                      Received qty
+                      Received so far
                     </label>
                     <input
                       type="number"
@@ -251,7 +329,7 @@ export function AddOrderModal({
                 <div className="grid grid-cols-2 gap-sm">
                   <div className="flex flex-col gap-xs">
                     <label className="font-label text-label-sm text-on-surface-variant">
-                      Agreed price each ({invoice.currencySymbol})
+                      Agreed price each ({currencySymbol})
                     </label>
                     <input
                       type="number"
@@ -306,7 +384,7 @@ export function AddOrderModal({
               disabled={saving}
               className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-60 btn-pop"
             >
-              {saving ? 'Checking...' : 'Save and re-check'}
+              {saving ? 'Saving...' : invoice ? 'Save and re-check' : 'Save order'}
             </button>
             <button
               type="button"

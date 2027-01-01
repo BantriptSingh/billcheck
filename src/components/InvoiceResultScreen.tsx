@@ -1,21 +1,45 @@
 import { useEffect, useState } from 'react';
-import { AlertOctagon, AlertTriangle, CheckCircle2, FileText, Plus, X } from 'lucide-react';
-import type { InvoiceRecord, MemberRole, Severity, ThemeMode } from '../types/invoice';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
+  Link2,
+  Pencil,
+  Phone,
+  Plus,
+  X,
+} from 'lucide-react';
+import type {
+  InvoiceRecord,
+  MemberRole,
+  OrderV2,
+  Severity,
+  SupplierV2,
+  ThemeMode,
+} from '../types/invoice';
 import { formatPaise } from '../lib/verification';
 import { StatusBadge } from './StatusBadge';
 import { InvoiceDocumentPreview } from './InvoiceDocumentPreview';
+import { EditInvoiceSheet, type EditedInvoicePayload } from './EditInvoiceSheet';
 
 interface InvoiceResultScreenProps {
   invoice: InvoiceRecord;
   currentUserUid: string;
   userRole: MemberRole;
+  isSoloOwner: boolean;
   requireOwnerForBankChange: boolean;
+  matchedSupplier: SupplierV2 | null;
+  orders: OrderV2[];
   theme: ThemeMode;
   onSendBack: () => void;
   onApprove: (reason?: string) => Promise<void>;
   onArchive: () => Promise<void>;
   onOpenAddOrder: () => void;
+  onLinkExistingOrder: (order: OrderV2) => Promise<void>;
   onConfirmBankChange: (note: string) => Promise<void>;
+  onConfirmItemMatch: (invoiceItemDesc: string, orderItemId: string) => Promise<void>;
+  onEditInvoice: (edits: EditedInvoicePayload) => Promise<void>;
 }
 
 const STATUS_LABELS: Record<InvoiceRecord['status'], string> = {
@@ -30,15 +54,22 @@ export function InvoiceResultScreen({
   invoice,
   currentUserUid,
   userRole,
+  isSoloOwner,
   requireOwnerForBankChange,
+  matchedSupplier,
+  orders,
   theme,
   onSendBack,
   onApprove,
   onArchive,
   onOpenAddOrder,
+  onLinkExistingOrder,
   onConfirmBankChange,
+  onConfirmItemMatch,
+  onEditInvoice,
 }: InvoiceResultScreenProps) {
   const [showImageSheet, setShowImageSheet] = useState(false);
+  const [showEditSheet, setShowEditSheet] = useState(false);
   const [confirmingBank, setConfirmingBank] = useState(false);
   const [bankNote, setBankNote] = useState('');
   const [bankBusy, setBankBusy] = useState(false);
@@ -48,6 +79,10 @@ export function InvoiceResultScreen({
   const [approveReason, setApproveReason] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const [confirmingItemKey, setConfirmingItemKey] = useState<string | null>(null);
+  const [selectedOrderIdToLink, setSelectedOrderIdToLink] = useState('');
+  const [linkingOrder, setLinkingOrder] = useState(false);
 
   useEffect(() => {
     if (!showImageSheet) return;
@@ -85,9 +120,15 @@ export function InvoiceResultScreen({
     canWrite &&
     hasBankProblem &&
     !invoice.bankChangeConfirmed &&
-    !isUploader &&
+    (!isUploader || isSoloOwner) &&
     (!requireOwnerForBankChange || isOwner);
-  const cannotSelfApprove = isUploader;
+
+  const isSoloSelfApprove = isUploader && isSoloOwner;
+  const cannotSelfApprove = isUploader && !isSoloOwner;
+  const needsApproveReason = hasProblems || isSoloSelfApprove;
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const isOverdue = !invoice.paidAt && Boolean(invoice.dueDate) && invoice.dueDate < todayIso;
 
   const messageBoxStyle =
     severity === 'serious'
@@ -123,19 +164,23 @@ export function InvoiceResultScreen({
   };
 
   const handleApproveClick = async () => {
-    if (hasProblems && !showApproveReason) {
+    if (needsApproveReason && !showApproveReason) {
       setShowApproveReason(true);
       setActionError(null);
       return;
     }
-    if (hasProblems && approveReason.trim().length < 5) {
-      setActionError('Please enter a short reason to approve an invoice that has problems.');
+    if (needsApproveReason && approveReason.trim().length < 5) {
+      setActionError(
+        hasProblems
+          ? 'Please enter a short reason to approve an invoice that has problems.'
+          : 'Please enter a short reason for solo-owner approval.'
+      );
       return;
     }
     setActionBusy(true);
     setActionError(null);
     try {
-      await onApprove(hasProblems ? approveReason.trim() : undefined);
+      await onApprove(needsApproveReason ? approveReason.trim() : undefined);
       setShowApproveReason(false);
       setApproveReason('');
     } catch (err) {
@@ -154,6 +199,34 @@ export function InvoiceResultScreen({
       setActionError(err instanceof Error ? err.message : 'Could not archive invoice.');
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleConfirmMatchClick = async (invoiceItemDesc: string, orderItemId: string) => {
+    const key = `${invoiceItemDesc}::${orderItemId}`;
+    setConfirmingItemKey(key);
+    setActionError(null);
+    try {
+      await onConfirmItemMatch(invoiceItemDesc, orderItemId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not confirm item match.');
+    } finally {
+      setConfirmingItemKey(null);
+    }
+  };
+
+  const handleLinkOrder = async () => {
+    const target = orders.find((o) => o.id === selectedOrderIdToLink);
+    if (!target) return;
+    setLinkingOrder(true);
+    setActionError(null);
+    try {
+      await onLinkExistingOrder(target);
+      setSelectedOrderIdToLink('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not link order.');
+    } finally {
+      setLinkingOrder(false);
     }
   };
 
@@ -191,14 +264,43 @@ export function InvoiceResultScreen({
               <p className="font-display text-[clamp(1.625rem,5vw,2.5rem)] leading-tight text-on-background tabular-nums break-words">
                 {formatPaise(invoice.totalPaise, invoice.currencySymbol)}
               </p>
-              <button
-                type="button"
-                onClick={() => setShowImageSheet(true)}
-                className="lg:hidden min-h-[44px] inline-flex items-center gap-xs font-label text-label-md text-on-background underline underline-offset-4 hover:opacity-80"
-              >
-                <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>See invoice paper</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-md">
+                {canWrite && !isDecided && !isChecking && (
+                  <button
+                    type="button"
+                    onClick={() => setShowEditSheet(true)}
+                    className="min-h-[44px] inline-flex items-center gap-xs font-label text-label-sm text-on-background underline underline-offset-4 hover:opacity-80"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Edit read details</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowImageSheet(true)}
+                  className="lg:hidden min-h-[44px] inline-flex items-center gap-xs font-label text-label-md text-on-background underline underline-offset-4 hover:opacity-80"
+                >
+                  <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>See invoice paper</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Key date & payment metadata */}
+            <div className="flex flex-wrap items-center gap-x-sm gap-y-xs font-body text-label-sm text-on-surface-variant tabular-nums">
+              {invoice.invoiceNumber && <span>Bill {invoice.invoiceNumber}</span>}
+              {invoice.invoiceDate && <span>· Dated {invoice.invoiceDate}</span>}
+              {invoice.dueDate && (
+                <span className={isOverdue ? 'text-status-serious font-bold' : ''}>
+                  · {isOverdue ? `Overdue since ${invoice.dueDate}` : `Due ${invoice.dueDate}`}
+                </span>
+              )}
+              {invoice.paidAt && (
+                <span className="text-status-ok font-bold">
+                  · Paid {invoice.paidAt}
+                  {invoice.paymentReference ? ` (Ref ${invoice.paymentReference})` : ''}
+                </span>
+              )}
             </div>
 
             {invoice.decisionReason && (
@@ -254,22 +356,52 @@ export function InvoiceResultScreen({
                 {problems.map((prob, idx) => {
                   const tone =
                     prob.severity === 'serious' ? 'text-status-serious' : 'text-status-check';
+                  const canConfirmUncertain =
+                    canWrite &&
+                    !isDecided &&
+                    !isChecking &&
+                    prob.code === 'ITEM_MATCH_UNCERTAIN' &&
+                    Boolean(prob.invoiceItemDesc) &&
+                    Boolean(prob.suggestedOrderItemId);
+                  const matchKey = `${prob.invoiceItemDesc}::${prob.suggestedOrderItemId}`;
+                  const busyThis = confirmingItemKey === matchKey;
+
                   return (
                     <div
                       key={`${prob.code}-${idx}`}
-                      className="flex items-start justify-between gap-md py-md"
+                      className="flex flex-col gap-sm py-md"
                     >
-                      <div className="flex flex-col gap-xs min-w-0">
-                        <span className={`font-body text-body-md font-bold break-words ${tone}`}>
-                          {prob.title}
-                        </span>
-                        <span className="font-body text-label-sm text-on-surface-variant break-words">
-                          {prob.detail}
+                      <div className="flex items-start justify-between gap-md">
+                        <div className="flex flex-col gap-xs min-w-0">
+                          <span className={`font-body text-body-md font-bold break-words ${tone}`}>
+                            {prob.title}
+                          </span>
+                          <span className="font-body text-label-sm text-on-surface-variant break-words">
+                            {prob.detail}
+                          </span>
+                        </div>
+                        <span className={`font-label text-label-sm shrink-0 ${tone}`}>
+                          {prob.severity === 'serious' ? 'Serious' : 'Check'}
                         </span>
                       </div>
-                      <span className={`font-label text-label-sm shrink-0 ${tone}`}>
-                        {prob.severity === 'serious' ? 'Serious' : 'Check'}
-                      </span>
+
+                      {canConfirmUncertain && prob.invoiceItemDesc && prob.suggestedOrderItemId && (
+                        <div>
+                          <button
+                            type="button"
+                            disabled={Boolean(confirmingItemKey)}
+                            onClick={() =>
+                              void handleConfirmMatchClick(
+                                prob.invoiceItemDesc!,
+                                prob.suggestedOrderItemId!
+                              )
+                            }
+                            className="inline-flex items-center justify-center min-h-[44px] px-md rounded-full bg-surface text-on-surface mode-frame font-label text-label-sm hover:bg-surface-container disabled:opacity-60"
+                          >
+                            {busyThis ? 'Confirming...' : 'Confirm same item'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -277,7 +409,7 @@ export function InvoiceResultScreen({
             </section>
           )}
 
-          {/* Two-person bank confirmation box */}
+          {/* Bank confirmation box */}
           {hasBankProblem && !invoice.bankChangeConfirmed && (
             <section className="bg-surface mode-frame rounded-lg p-md sm:p-lg flex flex-col gap-md">
               {invoice.bankChangeCallNotice && (
@@ -285,6 +417,17 @@ export function InvoiceResultScreen({
                   {invoice.bankChangeCallNotice}
                 </p>
               )}
+
+              {matchedSupplier?.phone && (
+                <a
+                  href={`tel:${matchedSupplier.phone.replace(/[^\d+]/g, '')}`}
+                  className="self-start inline-flex items-center gap-xs min-h-[44px] font-label text-label-md text-on-surface underline underline-offset-4"
+                >
+                  <Phone className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Call saved number: {matchedSupplier.phone}</span>
+                </a>
+              )}
+
               {canConfirmBank ? (
                 !confirmingBank ? (
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
@@ -293,7 +436,9 @@ export function InvoiceResultScreen({
                         Confirm bank account •••• {invoice.bankAccountLast4}
                       </span>
                       <span className="font-body text-label-sm text-on-surface-variant">
-                        Call the supplier using a previously verified number before confirming.
+                        {matchedSupplier?.phone
+                          ? 'Verify this bank account by calling the saved number above before confirming.'
+                          : 'Call the supplier using a previously verified number before confirming.'}
                       </span>
                     </div>
                     <button
@@ -404,7 +549,7 @@ export function InvoiceResultScreen({
             )}
           </section>
 
-          {/* Not checked items + Add the order CTA */}
+          {/* Not checked items + Add or Link order */}
           {invoice.notCheckedItems.length > 0 && (
             <section className="flex flex-col gap-sm">
               <div className="flex flex-wrap items-center justify-between gap-sm pb-xs border-b border-outline-subtle">
@@ -420,6 +565,34 @@ export function InvoiceResultScreen({
                   </button>
                 )}
               </div>
+
+              {canWrite && !isDecided && !isChecking && !invoice.linkedOrderId && orders.length > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-sm py-xs">
+                  <select
+                    aria-label="Link an existing purchase order"
+                    value={selectedOrderIdToLink}
+                    onChange={(e) => setSelectedOrderIdToLink(e.target.value)}
+                    className="flex-1 min-h-[48px] rounded-md bg-surface mode-frame px-md font-body text-[16px] text-on-surface"
+                  >
+                    <option value="">Link an existing saved order...</option>
+                    {orders.map((ord) => (
+                      <option key={ord.id} value={ord.id}>
+                        {ord.poNumber ? `PO ${ord.poNumber}` : 'Order'} — {ord.supplierName} ({ord.items.length} items)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!selectedOrderIdToLink || linkingOrder}
+                    onClick={() => void handleLinkOrder()}
+                    className="inline-flex items-center justify-center gap-xs min-h-[48px] px-lg rounded-full bg-surface text-on-surface mode-frame font-label text-label-sm hover:bg-surface-container disabled:opacity-50 shrink-0"
+                  >
+                    <Link2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{linkingOrder ? 'Checking...' : 'Link & re-check'}</span>
+                  </button>
+                </div>
+              )}
+
               <ul className="flex flex-col divide-y divide-outline-subtle border-b border-outline-subtle">
                 {invoice.notCheckedItems.map((item, idx) => (
                   <li key={item.id || idx} className="py-sm flex flex-col gap-xs">
@@ -435,12 +608,19 @@ export function InvoiceResultScreen({
             </section>
           )}
 
-          {/* Reason input when approving despite problems */}
+          {/* Reason input when approving despite problems or solo-owner approval */}
           {canWrite && !isDecided && !isChecking && showApproveReason && (
             <div className="bg-surface mode-frame rounded-lg p-md flex flex-col gap-sm">
               <label htmlFor="approve-reason" className="font-label text-label-sm text-on-surface">
-                Reason for approving despite flagged problems
+                {hasProblems
+                  ? 'Reason for approving despite flagged problems'
+                  : 'Reason for solo-owner approval'}
               </label>
+              {isSoloSelfApprove && (
+                <p className="font-body text-label-sm text-on-surface-variant">
+                  You are the only member right now. Two-person approval turns on automatically when a teammate joins.
+                </p>
+              )}
               <input
                 id="approve-reason"
                 type="text"
@@ -469,7 +649,7 @@ export function InvoiceResultScreen({
                     onClick={() => void handleApproveClick()}
                     className="inline-flex items-center justify-center min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 disabled:opacity-50 btn-pop"
                   >
-                    Approve invoice
+                    {showApproveReason ? 'Confirm approval' : 'Approve invoice'}
                   </button>
                   <button
                     type="button"
@@ -506,6 +686,12 @@ export function InvoiceResultScreen({
                   You uploaded this invoice, so a second team member must approve it.
                 </p>
               )}
+
+              {isSoloSelfApprove && !showApproveReason && (
+                <p className="w-full font-body text-label-sm text-on-surface-variant">
+                  Solo owner mode: you can approve with a short audit reason until another team member joins.
+                </p>
+              )}
             </div>
           )}
 
@@ -530,6 +716,17 @@ export function InvoiceResultScreen({
           )}
         </section>
       </main>
+
+      {/* Edit Misread Invoice Sheet */}
+      {showEditSheet && (
+        <EditInvoiceSheet
+          key={`${invoice.id}-${invoice.updatedAt}`}
+          open={showEditSheet}
+          invoice={invoice}
+          onClose={() => setShowEditSheet(false)}
+          onSave={onEditInvoice}
+        />
+      )}
 
       {/* Mobile Invoice Paper Bottom Sheet */}
       {showImageSheet && (

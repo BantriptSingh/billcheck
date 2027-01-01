@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { getIsolatedTestDbConfig } from './test-db-guard';
 import {
   DEFAULT_COMPANY_SETTINGS,
+  buildNeftPayoutCsv,
+  computeSupplierTrustScore,
   evaluateInvoiceV2,
   findDuplicateInvoices,
+  findSimilarSuppliers,
   getFinancialYear,
   matchSupplier,
   normalizeInvoiceNumber,
+  normalizeItemName,
   normalizeSupplierName,
   rupeesToPaise,
   validateGstin,
@@ -622,4 +626,99 @@ assert.equal(matchSupplier('M/s Apex Hardware Pvt. Ltd.', '', suppliers)?.id, 's
   );
 }
 
-console.log('ALL V3 VERIFICATION TESTS PASSED (23/23)');
+// TEST 24: Confirmed item match clears ITEM_MATCH_UNCERTAIN
+{
+  const order = makeOrder({
+    items: [
+      { itemId: 'i1', description: 'Steel Bracket', orderedQty: '10', unitPricePaise: 10000, gstRate: 18, billedQty: '0' },
+    ],
+  });
+  const inv = makeBaseInvoice({
+    lineItems: [
+      { description: 'Steel brackets', qty: '10', unitPricePaise: 10000, amountPaise: 100000, gstRate: 18 },
+    ],
+  });
+  const res = evaluateInvoiceV2({
+    extracted: inv,
+    bankAccountHmac: 'hmac-orig-9012',
+    existingInvoices: [],
+    suppliers,
+    orders: [order],
+    deliveries: [makeDelivery({ items: [{ itemId: 'i1', deliveredQty: '10' }] })],
+    settings: DEFAULT_COMPANY_SETTINGS,
+    confirmedItemMatches: { [normalizeItemName('Steel brackets')]: 'i1' },
+  });
+  assert.ok(
+    !res.problems.some((p) => p.code === 'ITEM_MATCH_UNCERTAIN'),
+    'Confirmed item mapping must clear ITEM_MATCH_UNCERTAIN'
+  );
+  assert.equal(res.status, 'waiting_approval', 'Confirmed item match with clean math should be ready for approval');
+}
+
+// TEST 25: Similar supplier detection ignores merged suppliers and prefers verified bank as primary
+{
+  const supA: SupplierV2 = {
+    ...suppliers[0],
+    id: 'sup-a',
+    name: 'Bharat Steel Traders Pvt Ltd',
+    normalizedName: normalizeSupplierName('Bharat Steel Traders Pvt Ltd'),
+    bankAccountLast4: '9012',
+  };
+  const supB: SupplierV2 = {
+    ...suppliers[0],
+    id: 'sup-b',
+    name: 'M/s Bharat Steel Trader',
+    normalizedName: normalizeSupplierName('M/s Bharat Steel Trader'),
+    gstin: '',
+    bankAccountLast4: '',
+    bankAccountHmac: '',
+  };
+  const pairs = findSimilarSuppliers([supA, supB]);
+  assert.equal(pairs.length, 1, 'Should detect similar supplier pair');
+  assert.equal(pairs[0].primary.id, 'sup-a', 'Supplier with verified bank must be suggested as primary');
+  assert.equal(pairs[0].duplicate.id, 'sup-b');
+
+  const afterMerge = findSimilarSuppliers([supA, { ...supB, mergedIntoSupplierId: 'sup-a' }]);
+  assert.equal(afterMerge.length, 0, 'Merged suppliers must not be flagged again');
+}
+
+// TEST 26: Supplier trust score returns "Not enough data yet" for <2 invoices, and explicit reasons for >=2
+{
+  const scoreOne = computeSupplierTrustScore(suppliers[0], [makeExistingInvoice()]);
+  assert.equal(scoreOne.ready, false);
+  assert.equal(scoreOne.score, null);
+  assert.equal(scoreOne.label, 'Not enough data yet');
+
+  const clean1 = makeExistingInvoice({ id: 'inv-c1', problems: [] });
+  const clean2 = makeExistingInvoice({ id: 'inv-c2', problems: [] });
+  const scoreTwo = computeSupplierTrustScore(suppliers[0], [clean1, clean2]);
+  assert.equal(scoreTwo.ready, true);
+  assert.equal(scoreTwo.score, 100);
+  assert.ok(scoreTwo.reasons.some((r) => r.includes('2 of 2')), 'Score must include plain-language reasons');
+}
+
+// TEST 27: NEFT/RTGS payout CSV enforces RTGS >= ₹2,00,000 and neutralizes CSV formula injection
+{
+  const invNeft = makeExistingInvoice({
+    id: 'inv-n1',
+    supplierName: '=CMD|calc',
+    invoiceNumber: 'INV-10',
+    totalPaise: 15000000, // ₹1,50,000 => NEFT
+    dueDate: '2026-05-01',
+  });
+  const invRtgs = makeExistingInvoice({
+    id: 'inv-r1',
+    supplierName: 'Bharat Steel',
+    invoiceNumber: 'INV-11',
+    totalPaise: 25000000, // ₹2,50,000 => RTGS
+    dueDate: '2026-05-02',
+  });
+  const csv = buildNeftPayoutCsv([invNeft, invRtgs], suppliers);
+  const lines = csv.split('\n');
+  assert.equal(lines.length, 3);
+  assert.ok(lines[1].startsWith("'=CMD|calc,"), 'Leading formula character must be escaped');
+  assert.ok(lines[1].includes(',NEFT,'), 'Below ₹2L must be NEFT');
+  assert.ok(lines[2].includes(',RTGS,'), '₹2L and above must be RTGS');
+}
+
+console.log('ALL V3 VERIFICATION TESTS PASSED (27/27)');

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   ArrowLeft,
   BarChart3,
@@ -9,14 +10,34 @@ import {
   Wallet,
 } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
-import { apiRequest } from './lib/apiClient';
-import { uploadInvoiceToStorage } from './lib/storageUpload';
+import { prepareInvoiceUpload } from './lib/storageUpload';
 import {
+  acceptTeamInvite,
+  approveInvoiceRecord,
+  archiveInvoiceRecord,
+  checkAndSaveInvoice,
+  confirmBankAccountChange,
+  confirmInvoiceItemMatch,
+  createCompanyWorkspace,
+  createOrderWithDelivery,
+  createTeamInvite,
+  editInvoiceAndRecheck,
   loadCompanyWorkspace,
   loadInvoicesPage,
   loadPendingInvitesForEmail,
   loadUserProfile,
+  markInvoicePaid,
+  mergeDuplicateSuppliers,
+  recheckInvoiceWithOrder,
+  recordOrderDelivery,
+  removeCompanyMember,
+  revokeTeamInvite,
+  saveCompanySettings,
+  sendBackInvoiceRecord,
+  updateCompanyMemberRole,
+  updateInvoiceDueDate,
   updateUserTheme,
+  upsertSupplierContact,
 } from './lib/firestoreService';
 import type {
   CheckingStepRecord,
@@ -41,7 +62,8 @@ import { CheckingScreen } from './components/CheckingScreen';
 import { SendBackPanel } from './components/SendBackPanel';
 import { PhotoNotReadableScreen } from './components/PhotoNotReadableScreen';
 import { UploadInvoiceModal } from './components/UploadInvoiceModal';
-import { AddOrderModal } from './components/AddOrderModal';
+import { AddOrderModal, type SaveOrderInput } from './components/AddOrderModal';
+import type { EditedInvoicePayload } from './components/EditInvoiceSheet';
 import { ProfileMenuSheet } from './components/ProfileMenuSheet';
 import { OfflineBanner } from './components/OfflineBanner';
 import { TabSkeleton, WorkspaceSkeleton } from './components/Skeletons';
@@ -66,7 +88,7 @@ const SettingsScreen = lazy(() =>
 );
 
 const INITIAL_CHECKING_STEPS: CheckingStepRecord[] = [
-  { id: 'upload', label: 'Upload file safely', state: 'running' },
+  { id: 'upload', label: 'Prepare file safely', state: 'running' },
   { id: 'file', label: 'Verify file type and size', state: 'waiting' },
   { id: 'read', label: 'Read the invoice', state: 'waiting' },
   { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
@@ -77,13 +99,6 @@ type PrimaryTab = 'invoices' | 'payments' | 'suppliers' | 'summary';
 
 function isPrimaryTab(s: ScreenName): s is PrimaryTab {
   return s === 'invoices' || s === 'payments' || s === 'suppliers' || s === 'summary';
-}
-
-function makeRequestKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -126,11 +141,11 @@ function BillCheckApp() {
   const [lastPrimaryTab, setLastPrimaryTab] = useState<PrimaryTab>('invoices');
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
-  const [nextInvoicesCursor, setNextInvoicesCursor] = useState<string | null>(null);
+  const [lastInvoiceDoc, setLastInvoiceDoc] = useState<QueryDocumentSnapshot | null>(null);
   const [hasMoreInvoices, setHasMoreInvoices] = useState(false);
   const [loadingMoreInvoices, setLoadingMoreInvoices] = useState(false);
-  const [, setOrders] = useState<OrderV2[]>([]);
-  const [, setDeliveries] = useState<OrderDeliveryV2[]>([]);
+  const [orders, setOrders] = useState<OrderV2[]>([]);
+  const [deliveries, setDeliveries] = useState<OrderDeliveryV2[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierV2[]>([]);
   const [members, setMembers] = useState<CompanyMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
@@ -141,6 +156,7 @@ function BillCheckApp() {
   const [sendBackInvoice, setSendBackInvoice] = useState<InvoiceRecord | null>(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAddOrderModal, setShowAddOrderModal] = useState(false);
+  const [orderModalInvoice, setOrderModalInvoice] = useState<InvoiceRecord | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const [checkingSteps, setCheckingSteps] = useState<CheckingStepRecord[]>(INITIAL_CHECKING_STEPS);
@@ -172,28 +188,24 @@ function BillCheckApp() {
     }
   }, [theme]);
 
-  const navigateTo = useCallback(
-    (next: ScreenName, invoiceId?: string | null) => {
-      if (isPrimaryTab(next)) {
-        setLastPrimaryTab(next);
-      }
-      if (invoiceId !== undefined) {
-        setSelectedInvoiceId(invoiceId);
-      }
-      setScreen(next);
-      try {
-        window.history.pushState(
-          { billcheck: true, screen: next, invoiceId: invoiceId ?? null },
-          ''
-        );
-      } catch {
-        // ignore sandboxed history errors
-      }
-    },
-    []
-  );
+  const navigateTo = useCallback((next: ScreenName, invoiceId?: string | null) => {
+    if (isPrimaryTab(next)) {
+      setLastPrimaryTab(next);
+    }
+    if (invoiceId !== undefined) {
+      setSelectedInvoiceId(invoiceId);
+    }
+    setScreen(next);
+    try {
+      window.history.pushState(
+        { billcheck: true, screen: next, invoiceId: invoiceId ?? null },
+        ''
+      );
+    } catch {
+      // ignore sandboxed history errors
+    }
+  }, []);
 
-  // Support browser Back button for closing sheets and stepping back across screens
   useEffect(() => {
     try {
       if (!window.history.state?.billcheck) {
@@ -208,6 +220,7 @@ function BillCheckApp() {
         setShowProfileMenu(false);
         setShowUploadModal(false);
         setShowAddOrderModal(false);
+        setOrderModalInvoice(null);
         setSendBackInvoice(null);
         return;
       }
@@ -257,10 +270,14 @@ function BillCheckApp() {
     pushSheetHistory();
   }, [pushSheetHistory]);
 
-  const openAddOrderModal = useCallback(() => {
-    setShowAddOrderModal(true);
-    pushSheetHistory();
-  }, [pushSheetHistory]);
+  const openAddOrderModal = useCallback(
+    (inv: InvoiceRecord | null) => {
+      setOrderModalInvoice(inv);
+      setShowAddOrderModal(true);
+      pushSheetHistory();
+    },
+    [pushSheetHistory]
+  );
 
   const openSendBackSheet = useCallback(
     (inv: InvoiceRecord) => {
@@ -300,7 +317,7 @@ function BillCheckApp() {
         setPendingUserInvites(myInvites);
         setCompany(null);
         setInvoices([]);
-        setNextInvoicesCursor(null);
+        setLastInvoiceDoc(null);
         setHasMoreInvoices(false);
         setOrders([]);
         setDeliveries([]);
@@ -313,7 +330,7 @@ function BillCheckApp() {
       const ws = await loadCompanyWorkspace(userProfile.companyId);
       setCompany(ws.company);
       setInvoices(ws.invoices);
-      setNextInvoicesCursor(ws.nextInvoicesCursor);
+      setLastInvoiceDoc(ws.lastInvoiceDoc);
       setHasMoreInvoices(ws.hasMoreInvoices);
       setOrders(ws.orders);
       setDeliveries(ws.deliveries);
@@ -342,7 +359,7 @@ function BillCheckApp() {
         setProfile(null);
         setCompany(null);
         setInvoices([]);
-        setNextInvoicesCursor(null);
+        setLastInvoiceDoc(null);
         setHasMoreInvoices(false);
         setOrders([]);
         setDeliveries([]);
@@ -355,6 +372,7 @@ function BillCheckApp() {
         setShowProfileMenu(false);
         setShowUploadModal(false);
         setShowAddOrderModal(false);
+        setOrderModalInvoice(null);
         setSendBackInvoice(null);
         setScreen('invoices');
       }
@@ -399,10 +417,10 @@ function BillCheckApp() {
 
   const handleCreateCompany = async (companyName: string, gstin: string) => {
     if (!fbUser) return;
-    const res = await apiRequest<{ company: Company; member: CompanyMember }>('/api/companies', {
-      method: 'POST',
-      idempotencyKey: makeRequestKey(),
-      body: { name: companyName, gstin },
+    const res = await createCompanyWorkspace(fbUser, {
+      name: companyName,
+      gstin,
+      theme,
     });
     setCompany(res.company);
     setMembers([res.member]);
@@ -415,7 +433,7 @@ function BillCheckApp() {
       theme,
     });
     setInvoices([]);
-    setNextInvoicesCursor(null);
+    setLastInvoiceDoc(null);
     setHasMoreInvoices(false);
     setOrders([]);
     setDeliveries([]);
@@ -426,10 +444,7 @@ function BillCheckApp() {
 
   const handleAcceptInvite = async (invite: TeamInvite) => {
     if (!fbUser) return;
-    await apiRequest('/api/invites/accept', {
-      method: 'POST',
-      body: { inviteId: invite.id },
-    });
+    await acceptTeamInvite(fbUser, invite, theme);
     await hydrateWorkspace(fbUser);
     navigateTo('invoices', null);
     showToast(`Joined ${invite.companyName}`);
@@ -442,6 +457,12 @@ function BillCheckApp() {
     if (profile?.role && profile.role !== 'none') return profile.role;
     return 'viewer';
   }, [fbUser, members, profile]);
+
+  const isSoloOwner = useMemo(() => {
+    if (userRole !== 'owner') return false;
+    const reportedCount = company?.memberCount ?? members.length;
+    return members.length <= 1 && reportedCount <= 1;
+  }, [userRole, members.length, company?.memberCount]);
 
   const openInvoices = useMemo(
     () =>
@@ -471,20 +492,34 @@ function BillCheckApp() {
     };
   }, [invoices, selectedInvoiceId, sessionPreviews]);
 
+  const matchedSupplierForSelected = useMemo(() => {
+    if (!selectedInvoice) return null;
+    const active = suppliers.filter((s) => !s.mergedIntoSupplierId);
+    return (
+      active.find(
+        (s) =>
+          (selectedInvoice.supplierId && s.id === selectedInvoice.supplierId) ||
+          (selectedInvoice.supplierGstin && s.gstin === selectedInvoice.supplierGstin) ||
+          (selectedInvoice.normalizedSupplier &&
+            s.normalizedName === selectedInvoice.normalizedSupplier)
+      ) || null
+    );
+  }, [selectedInvoice, suppliers]);
+
   const handleLoadMoreInvoices = async () => {
-    if (!company || !nextInvoicesCursor || loadingMoreInvoices) return;
+    if (!company || !lastInvoiceDoc || loadingMoreInvoices) return;
     setLoadingMoreInvoices(true);
     try {
       const page = await loadInvoicesPage(company.id, {
         limit: 25,
-        cursor: nextInvoicesCursor,
+        cursorDoc: lastInvoiceDoc,
       });
       setInvoices((prev) => {
         const seen = new Set(prev.map((i) => i.id));
         const extra = page.invoices.filter((i) => !seen.has(i.id));
         return [...prev, ...extra];
       });
-      setNextInvoicesCursor(page.nextCursor);
+      setLastInvoiceDoc(page.lastDoc);
       setHasMoreInvoices(page.hasMore);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load older invoices.');
@@ -503,34 +538,20 @@ function BillCheckApp() {
     setCheckingSteps(INITIAL_CHECKING_STEPS);
     setScreen('checking');
 
-    const checkRequestKey = makeRequestKey();
     let previewObjectUrl = '';
     try {
-      // 1. Shrink photo (max 2500px) and upload via server-issued short-lived signed URL
-      const uploaded = await uploadInvoiceToStorage(company.id, file);
-      previewObjectUrl = uploaded.previewObjectUrl;
+      const prepared = await prepareInvoiceUpload(file);
+      previewObjectUrl = prepared.previewObjectUrl;
 
-      setCheckingSteps([
-        { id: 'upload', label: 'Upload file safely', state: 'done', status: 'ok', statusText: 'OK' },
-        { id: 'file', label: 'Verify file type and size', state: 'running' },
-        { id: 'read', label: 'Read the invoice', state: 'waiting' },
-        { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
-        { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
-      ]);
-
-      // 2. Send ONLY storagePath + Idempotency-Key; server guarantees 1 invoice + 1 AI call
-      const payload = await apiRequest<{
-        readable: boolean;
-        reason?: string;
-        invoice?: InvoiceRecord;
-      }>('/api/invoices/check', {
-        method: 'POST',
-        idempotencyKey: checkRequestKey,
-        body: {
-          companyId: company.id,
-          storagePath: uploaded.storagePath,
-          sourceType,
-        },
+      const payload = await checkAndSaveInvoice({
+        company,
+        actorUid: fbUser.uid,
+        prepared,
+        sourceType,
+        suppliers,
+        orders,
+        deliveries,
+        onSteps: setCheckingSteps,
       });
 
       if (!payload.readable) {
@@ -544,6 +565,9 @@ function BillCheckApp() {
         const saved = payload.invoice;
         setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewObjectUrl }));
         setInvoices((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
+        if (payload.deduplicated) {
+          showToast('Already checked — opened the existing invoice');
+        }
         navigateTo('result', saved.id);
         return;
       }
@@ -570,18 +594,21 @@ function BillCheckApp() {
   };
 
   const handleApproveInvoice = async (inv: InvoiceRecord, reason?: string) => {
-    if (!company) return;
-    await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/approve`, {
-      method: 'POST',
-      body: { companyId: company.id, reason: reason || '' },
+    if (!company || !fbUser) return;
+    await approveInvoiceRecord({
+      company,
+      actorUid: fbUser.uid,
+      invoice: inv,
+      reason,
+      isSoloOwner,
     });
-    // Stay on Result screen so the rubber stamp lands visibly on the invoice paper (<250ms)
     setInvoices((prev) =>
       prev.map((item) =>
         item.id === inv.id
           ? {
               ...item,
               status: 'approved',
+              decisionBy: fbUser.uid,
               decisionReason: reason || item.decisionReason,
               decidedAt: new Date().toISOString(),
             }
@@ -589,27 +616,27 @@ function BillCheckApp() {
       )
     );
     showToast(`${inv.supplierName || 'Invoice'} approved`);
-    if (fbUser) {
-      void hydrateWorkspace(fbUser, true);
-    }
+    void hydrateWorkspace(fbUser, true);
   };
 
   const handleCopyAndSendBack = async (inv: InvoiceRecord, emailText: string) => {
-    if (!company) return;
+    if (!company || !fbUser) return;
     const copied = await copyToClipboard(emailText);
     setSendBackInvoice(null);
     try {
-      await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/send-back`, {
-        method: 'POST',
-        body: { companyId: company.id, emailDraft: emailText },
+      await sendBackInvoiceRecord({
+        companyId: company.id,
+        actorUid: fbUser.uid,
+        invoiceId: inv.id,
+        emailDraft: emailText,
       });
-      // Stay on Result screen so the SENT BACK rubber stamp lands visibly on the paper (<250ms)
       setInvoices((prev) =>
         prev.map((item) =>
           item.id === inv.id
             ? {
                 ...item,
                 status: 'sent_back',
+                decisionBy: fbUser.uid,
                 emailDraft: emailText,
                 decidedAt: new Date().toISOString(),
               }
@@ -617,105 +644,210 @@ function BillCheckApp() {
         )
       );
       showToast(copied ? 'Email copied and invoice sent back' : 'Invoice sent back');
-      if (fbUser) {
-        void hydrateWorkspace(fbUser, true);
-      }
+      void hydrateWorkspace(fbUser, true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not send back invoice.');
     }
   };
 
   const handleArchiveInvoice = async (inv: InvoiceRecord) => {
-    if (!company) return;
-    await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/archive`, {
-      method: 'POST',
-      body: { companyId: company.id },
+    if (!company || !fbUser) return;
+    await archiveInvoiceRecord({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      invoiceId: inv.id,
     });
     setInvoices((prev) => prev.filter((item) => item.id !== inv.id));
     navigateTo(lastPrimaryTab, null);
     showToast('Invoice archived');
   };
 
-  const handleAddOrderAndRecheck = async (input: {
-    poNumber: string;
-    supplierName: string;
-    supplierGstin: string;
-    items: Array<{
-      itemId: string;
-      description: string;
-      orderedQty: string;
-      unitPricePaise: number;
-      gstRate: number;
-    }>;
-    deliveredItems: Array<{
-      itemId: string;
-      deliveredQty: string;
-    }>;
-  }) => {
-    if (!company || !selectedInvoice) return;
-    const { order } = await apiRequest<{ order: OrderV2 }>('/api/orders', {
-      method: 'POST',
-      idempotencyKey: makeRequestKey(),
-      body: {
-        companyId: company.id,
-        poNumber: input.poNumber,
-        supplierName: input.supplierName,
-        supplierGstin: input.supplierGstin,
-        items: input.items,
-      },
-    });
-
-    if (input.deliveredItems.length > 0) {
-      await apiRequest(`/api/orders/${encodeURIComponent(order.id)}/deliveries`, {
-        method: 'POST',
-        idempotencyKey: makeRequestKey(),
-        body: {
-          companyId: company.id,
-          receivedDate: new Date().toISOString().slice(0, 10),
-          items: input.deliveredItems,
-        },
-      });
-    }
-
-    const { invoice: updated } = await apiRequest<{ invoice: InvoiceRecord }>(
-      `/api/invoices/${encodeURIComponent(selectedInvoice.id)}/recheck`,
-      {
-        method: 'POST',
-        body: { companyId: company.id, orderId: order.id },
-      }
+  const handleSaveOrder = async (input: SaveOrderInput) => {
+    if (!company || !fbUser) return;
+    const { order, delivery } = await createOrderWithDelivery(
+      company.id,
+      fbUser.uid,
+      input,
+      suppliers
     );
-
-    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    const nextDeliveries = delivery ? [delivery, ...deliveries] : deliveries;
     setOrders((prev) => [order, ...prev]);
-    showToast('Order saved and invoice re-checked');
+    if (delivery) setDeliveries(nextDeliveries);
+
+    if (orderModalInvoice) {
+      const updated = await recheckInvoiceWithOrder({
+        company,
+        actorUid: fbUser.uid,
+        invoice: orderModalInvoice,
+        order,
+        deliveries: nextDeliveries,
+        suppliers,
+      });
+      setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      showToast('Order saved and invoice re-checked');
+    } else {
+      showToast('Purchase order saved');
+    }
+  };
+
+  const handleLinkExistingOrder = async (order: OrderV2) => {
+    if (!company || !selectedInvoice || !fbUser) return;
+    const updated = await recheckInvoiceWithOrder({
+      company,
+      actorUid: fbUser.uid,
+      invoice: selectedInvoice,
+      order,
+      deliveries,
+      suppliers,
+    });
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    showToast('Order linked and invoice re-checked');
   };
 
   const handleConfirmBankChange = async (note: string) => {
     if (!company || !selectedInvoice || !fbUser) return;
-    await apiRequest(`/api/invoices/${encodeURIComponent(selectedInvoice.id)}/confirm-bank`, {
-      method: 'POST',
-      body: { companyId: company.id, note },
+    await confirmBankAccountChange({
+      company,
+      actorUid: fbUser.uid,
+      invoice: selectedInvoice,
+      note,
+      suppliers,
+      orders,
+      deliveries,
+      isSoloOwner,
     });
     await hydrateWorkspace(fbUser, true);
     showToast('Bank account confirmed');
   };
 
-  const handleInvite = async (email: string, role: MemberRole) => {
-    if (!company) return;
-    const { invite } = await apiRequest<{ invite: TeamInvite }>('/api/invites', {
-      method: 'POST',
-      idempotencyKey: makeRequestKey(),
-      body: { companyId: company.id, email, role },
+  const handleConfirmItemMatch = async (invoiceItemDesc: string, orderItemId: string) => {
+    if (!company || !selectedInvoice || !fbUser) return;
+    const updated = await confirmInvoiceItemMatch({
+      company,
+      actorUid: fbUser.uid,
+      invoice: selectedInvoice,
+      invoiceItemDesc,
+      orderItemId,
+      orders,
+      deliveries,
+      suppliers,
     });
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    showToast('Item match confirmed and invoice re-checked');
+  };
+
+  const handleEditInvoice = async (edits: EditedInvoicePayload) => {
+    if (!company || !selectedInvoice || !fbUser) return;
+    const updated = await editInvoiceAndRecheck({
+      company,
+      actorUid: fbUser.uid,
+      invoice: selectedInvoice,
+      edits,
+      orders,
+      deliveries,
+      suppliers,
+    });
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    showToast('Details updated and invoice re-checked');
+  };
+
+  const handleMarkInvoicePaid = async (input: {
+    invoiceId: string;
+    paidAt: string;
+    paymentReference: string;
+    dueDate?: string;
+  }) => {
+    if (!company || !fbUser) return;
+    await markInvoicePaid({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      ...input,
+    });
+    setInvoices((prev) =>
+      prev.map((inv) =>
+        inv.id === input.invoiceId
+          ? {
+              ...inv,
+              paidAt: input.paidAt,
+              paymentReference: input.paymentReference,
+              paidBy: fbUser.uid,
+              dueDate: input.dueDate !== undefined ? input.dueDate : inv.dueDate,
+            }
+          : inv
+      )
+    );
+    showToast('Invoice marked as paid');
+  };
+
+  const handleUpdateInvoiceDueDate = async (invoiceId: string, dueDate: string) => {
+    if (!company || !fbUser) return;
+    await updateInvoiceDueDate({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      invoiceId,
+      dueDate,
+    });
+    setInvoices((prev) =>
+      prev.map((inv) => (inv.id === invoiceId ? { ...inv, dueDate } : inv))
+    );
+    showToast(dueDate ? `Due date set to ${dueDate}` : 'Due date cleared');
+  };
+
+  const handleRecordDelivery = async (input: {
+    orderId: string;
+    receivedDate: string;
+    items: Array<{ itemId: string; deliveredQty: string }>;
+  }) => {
+    if (!company || !fbUser) return;
+    const created = await recordOrderDelivery({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      ...input,
+    });
+    setDeliveries((prev) => [created, ...prev]);
+    showToast('Delivery recorded');
+  };
+
+  const handleSaveSupplierContact = async (input: {
+    existing?: SupplierV2 | null;
+    name: string;
+    gstin: string;
+    phone: string;
+  }) => {
+    if (!company || !fbUser) return;
+    const saved = await upsertSupplierContact({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      ...input,
+    });
+    setSuppliers((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+    showToast(input.existing ? 'Supplier updated' : 'Supplier added');
+  };
+
+  const handleMergeSuppliers = async (primary: SupplierV2, duplicate: SupplierV2) => {
+    if (!company || !fbUser) return;
+    await mergeDuplicateSuppliers({
+      companyId: company.id,
+      actorUid: fbUser.uid,
+      primary,
+      duplicate,
+      invoices,
+      orders,
+    });
+    await hydrateWorkspace(fbUser, true);
+    showToast(`Merged "${duplicate.name}" into "${primary.name}"`);
+  };
+
+  const handleInvite = async (email: string, role: MemberRole) => {
+    if (!company || !fbUser) return;
+    const invite = await createTeamInvite(company, fbUser.uid, email, role);
     setInvites((prev) => [invite, ...prev]);
     showToast(`Invite sent to ${email}`);
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
-    await apiRequest(`/api/invites/${encodeURIComponent(inviteId)}/revoke`, {
-      method: 'POST',
-      body: {},
-    });
+    if (!company || !fbUser) return;
+    await revokeTeamInvite(company.id, fbUser.uid, inviteId);
     setInvites((prev) =>
       prev.map((i) => (i.id === inviteId ? { ...i, status: 'revoked' } : i))
     );
@@ -723,32 +855,25 @@ function BillCheckApp() {
   };
 
   const handleUpdateRole = async (memberUid: string, role: MemberRole) => {
-    if (!company) return;
-    await apiRequest(`/api/members/${encodeURIComponent(memberUid)}`, {
-      method: 'PATCH',
-      body: { companyId: company.id, role },
-    });
+    if (!company || !fbUser) return;
+    await updateCompanyMemberRole(company.id, fbUser.uid, memberUid, role);
     setMembers((prev) => prev.map((m) => (m.uid === memberUid ? { ...m, role } : m)));
     showToast('Role updated');
   };
 
   const handleRemoveMember = async (memberUid: string) => {
-    if (!company) return;
-    await apiRequest(
-      `/api/members/${encodeURIComponent(memberUid)}?companyId=${encodeURIComponent(company.id)}`,
-      { method: 'DELETE' }
-    );
+    if (!company || !fbUser) return;
+    await removeCompanyMember(company.id, fbUser.uid, memberUid, members.length);
+    const nextCount = Math.max(1, members.length - 1);
     setMembers((prev) => prev.filter((m) => m.uid !== memberUid));
+    setCompany((prev) => (prev ? { ...prev, memberCount: nextCount } : prev));
     showToast('Member removed');
   };
 
   const handleSaveSettings = async (patch: Partial<Company>) => {
-    if (!company) return;
-    await apiRequest('/api/settings', {
-      method: 'PATCH',
-      body: { companyId: company.id, ...patch },
-    });
-    setCompany({ ...company, ...patch });
+    if (!company || !fbUser) return;
+    const updated = await saveCompanySettings(company, fbUser.uid, patch);
+    setCompany(updated);
     showToast('Settings saved');
   };
 
@@ -841,6 +966,9 @@ function BillCheckApp() {
     if (id === 'payments' && screen === 'result' && lastPrimaryTab === 'payments') {
       return true;
     }
+    if (id === 'suppliers' && screen === 'result' && lastPrimaryTab === 'suppliers') {
+      return true;
+    }
     return screen === id;
   };
 
@@ -905,7 +1033,7 @@ function BillCheckApp() {
           <UserCircle2 className="w-5 h-5 shrink-0 text-on-surface-variant" aria-hidden="true" />
           <div className="flex flex-col min-w-0 flex-1">
             <span className="font-label text-label-sm text-on-surface truncate">
-              Account & team
+              Account &amp; team
             </span>
             <span className="font-body text-[12px] text-on-surface-variant truncate">
               {fbUser.email}
@@ -995,11 +1123,15 @@ function BillCheckApp() {
             {screen === 'payments' && (
               <PaymentsScreen
                 approvedInvoices={approvedInvoices}
+                suppliers={suppliers}
+                userRole={userRole}
                 onSelectInvoice={(inv) => {
                   setLastPrimaryTab('payments');
                   navigateTo('result', inv.id);
                 }}
                 onGoToInvoices={() => navigateTo('invoices', null)}
+                onMarkPaid={handleMarkInvoicePaid}
+                onUpdateDueDate={handleUpdateInvoiceDueDate}
               />
             )}
 
@@ -1007,8 +1139,18 @@ function BillCheckApp() {
               <SuppliersScreen
                 suppliers={suppliers}
                 invoices={invoices}
+                orders={orders}
+                deliveries={deliveries}
                 userRole={userRole}
                 onOpenAdd={openUploadModal}
+                onOpenNewOrder={() => openAddOrderModal(null)}
+                onSelectInvoice={(inv) => {
+                  setLastPrimaryTab('suppliers');
+                  navigateTo('result', inv.id);
+                }}
+                onRecordDelivery={handleRecordDelivery}
+                onSaveSupplierContact={handleSaveSupplierContact}
+                onMergeSuppliers={handleMergeSuppliers}
               />
             )}
 
@@ -1017,13 +1159,19 @@ function BillCheckApp() {
                 invoice={selectedInvoice}
                 currentUserUid={fbUser.uid}
                 userRole={userRole}
+                isSoloOwner={isSoloOwner}
                 requireOwnerForBankChange={company.requireOwnerForBankChange}
+                matchedSupplier={matchedSupplierForSelected}
+                orders={orders}
                 theme={theme}
                 onSendBack={() => openSendBackSheet(selectedInvoice)}
                 onApprove={(reason) => handleApproveInvoice(selectedInvoice, reason)}
                 onArchive={() => handleArchiveInvoice(selectedInvoice)}
-                onOpenAddOrder={openAddOrderModal}
+                onOpenAddOrder={() => openAddOrderModal(selectedInvoice)}
+                onLinkExistingOrder={handleLinkExistingOrder}
                 onConfirmBankChange={handleConfirmBankChange}
+                onConfirmItemMatch={handleConfirmItemMatch}
+                onEditInvoice={handleEditInvoice}
               />
             )}
 
@@ -1060,7 +1208,7 @@ function BillCheckApp() {
           </Suspense>
         </div>
 
-        {/* Mobile Bottom Navigation (4 tabs — Invoices, Payments, Suppliers, Summary) */}
+        {/* Mobile Bottom Navigation */}
         {showMobileBottomNav && (
           <nav
             className="md:hidden sticky bottom-0 bg-surface border-t border-outline px-xs pt-xs pb-[max(0.25rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-xs z-20"
@@ -1089,7 +1237,7 @@ function BillCheckApp() {
         )}
       </div>
 
-      {/* Profile Menu Sheet (Team, Settings, Look, Install, Sign out) */}
+      {/* Profile Menu Sheet */}
       <ProfileMenuSheet
         open={showProfileMenu}
         company={company}
@@ -1118,15 +1266,19 @@ function BillCheckApp() {
         onUploadFile={(file, sourceType) => void handleUploadFile(file, sourceType)}
       />
 
-      {/* Add Order Sheet / Panel */}
-      {showAddOrderModal && selectedInvoice && (
+      {/* Add Order Sheet / Panel (works from Invoice Result OR standalone from Orders hub) */}
+      {showAddOrderModal && (
         <AddOrderModal
-          key={selectedInvoice.id}
+          key={orderModalInvoice ? orderModalInvoice.id : 'standalone-order'}
           open={showAddOrderModal}
-          invoice={selectedInvoice}
+          invoice={orderModalInvoice}
+          suppliers={suppliers}
           defaultGstRate={company.defaultGstRate}
-          onClose={() => setShowAddOrderModal(false)}
-          onSave={handleAddOrderAndRecheck}
+          onClose={() => {
+            setShowAddOrderModal(false);
+            setOrderModalInvoice(null);
+          }}
+          onSave={handleSaveOrder}
         />
       )}
 

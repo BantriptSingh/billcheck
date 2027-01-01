@@ -1,9 +1,18 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default deny: all browser writes go through server APIs using firebase-admin
+    // Pillar 0: Default deny catch-all
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
     }
 
     function isSignedIn() {
@@ -11,7 +20,10 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() <= 254;
     }
 
     function authEmailLower() {
@@ -19,7 +31,14 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isTimestampOrIso(val) {
+      return val is timestamp || (val is string && val.size() <= 40);
     }
 
     function isMember(companyId) {
@@ -28,76 +47,854 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
     }
 
-    // Users can read only their own profile and update ONLY their own theme
+    function memberRole(companyId) {
+      return get(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isCompanyOwner(companyId) {
+      return isMember(companyId) && memberRole(companyId) == 'owner';
+    }
+
+    function isWriter(companyId) {
+      return isMember(companyId) && memberRole(companyId) in ['owner', 'reviewer'];
+    }
+
+    function companyRequiresOwnerForBank(companyId) {
+      return get(/databases/$(database)/documents/companies/$(companyId)).data.requireOwnerForBankChange == true;
+    }
+
+    function isSoloCompanyOwner(companyId) {
+      let co = get(/databases/$(database)/documents/companies/$(companyId)).data;
+      return isCompanyOwner(companyId) && (!('memberCount' in co) || co.memberCount <= 1);
+    }
+
+    // --- Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'companyId', 'role', 'theme', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'companyId', 'role', 'theme', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.companyId is string && data.companyId.size() <= 128 &&
+        data.role in ['owner', 'reviewer', 'viewer', 'none'] &&
+        data.theme in ['clear', 'genz'] &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'ownerUid', 'gstin', 'roundingTolerancePaise', 'priceTolerancePct',
+          'highValueThresholdPaise', 'requireOwnerForBankChange', 'defaultGstRate',
+          'allowedGstRates', 'dailyAiLimitPerUser', 'dailyAiLimitPerCompany',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'ownerUid', 'gstin', 'roundingTolerancePaise', 'priceTolerancePct',
+          'highValueThresholdPaise', 'requireOwnerForBankChange', 'defaultGstRate',
+          'allowedGstRates', 'dailyAiLimitPerUser', 'dailyAiLimitPerCompany',
+          'memberCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        isValidId(data.ownerUid) &&
+        data.gstin is string && data.gstin.size() <= 15 &&
+        data.roundingTolerancePaise is int && data.roundingTolerancePaise >= 0 && data.roundingTolerancePaise <= 1000000 &&
+        data.priceTolerancePct is number && data.priceTolerancePct >= 0 && data.priceTolerancePct <= 25 &&
+        data.highValueThresholdPaise is int && data.highValueThresholdPaise >= 0 &&
+        data.requireOwnerForBankChange is bool &&
+        data.defaultGstRate is number && data.defaultGstRate >= 0 && data.defaultGstRate <= 50 &&
+        data.allowedGstRates is list && data.allowedGstRates.size() >= 1 && data.allowedGstRates.size() <= 12 &&
+        data.allowedGstRates[0] is number &&
+        data.dailyAiLimitPerUser is int && data.dailyAiLimitPerUser >= 1 && data.dailyAiLimitPerUser <= 500 &&
+        data.dailyAiLimitPerCompany is int && data.dailyAiLimitPerCompany >= 1 && data.dailyAiLimitPerCompany <= 5000 &&
+        (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 500)) &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'companyId', 'email', 'displayName', 'role', 'invitedBy', 'inviteId', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'companyId', 'email', 'displayName', 'role', 'invitedBy', 'inviteId', 'joinedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.companyId) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role in ['owner', 'reviewer', 'viewer'] &&
+        data.invitedBy is string && data.invitedBy.size() <= 128 &&
+        data.inviteId is string && data.inviteId.size() <= 128 &&
+        isTimestampOrIso(data.joinedAt);
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['id', 'companyId', 'companyName', 'email', 'role', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'companyName', 'email', 'role', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.role in ['owner', 'reviewer', 'viewer'] &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.createdBy) &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'name', 'normalizedName', 'gstin',
+          'bankName', 'bankAccountLast4', 'bankAccountHmac', 'bankIfsc',
+          'bankConfirmedBy', 'bankConfirmedBySecond', 'bankConfirmedNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'name', 'normalizedName', 'gstin', 'phone', 'mergedIntoSupplierId',
+          'bankName', 'bankAccountLast4', 'bankAccountHmac', 'bankIfsc',
+          'bankConfirmedBy', 'bankConfirmedBySecond', 'bankConfirmedNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.normalizedName is string && data.normalizedName.size() <= 160 &&
+        data.gstin is string && data.gstin.size() <= 15 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('mergedIntoSupplierId' in data) || (data.mergedIntoSupplierId is string && data.mergedIntoSupplierId.size() <= 128)) &&
+        data.bankName is string && data.bankName.size() <= 100 &&
+        data.bankAccountLast4 is string && data.bankAccountLast4.size() <= 8 &&
+        data.bankAccountHmac is string && data.bankAccountHmac.size() <= 128 &&
+        data.bankIfsc is string && data.bankIfsc.size() <= 16 &&
+        data.bankConfirmedBy is string && data.bankConfirmedBy.size() <= 128 &&
+        data.bankConfirmedBySecond is string && data.bankConfirmedBySecond.size() <= 128 &&
+        data.bankConfirmedNote is string && data.bankConfirmedNote.size() <= 300 &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'poNumber', 'supplierId', 'supplierName', 'supplierGstin',
+          'items', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'poNumber', 'supplierId', 'supplierName', 'supplierGstin',
+          'items', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        data.poNumber is string && data.poNumber.size() <= 64 &&
+        data.supplierId is string && data.supplierId.size() <= 128 &&
+        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 160 &&
+        data.supplierGstin is string && data.supplierGstin.size() <= 15 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.items[0] is map &&
+        isValidId(data.createdBy) &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidUniqueOrder(data) {
+      return data.keys().hasAll(['key', 'companyId', 'orderId', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['key', 'companyId', 'orderId', 'createdBy', 'createdAt']) &&
+        isValidId(data.key) &&
+        isValidId(data.companyId) &&
+        isValidId(data.orderId) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDelivery(data) {
+      return data.keys().hasAll(['id', 'companyId', 'orderId', 'receivedDate', 'items', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'orderId', 'receivedDate', 'items', 'createdBy', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        isValidId(data.orderId) &&
+        data.receivedDate is string && data.receivedDate.size() == 10 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.items[0] is map &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvoiceKeys(data) {
+      let requiredKeys = [
+        'id', 'companyId', 'uploadedBy', 'sourceType', 'storagePath', 'fileMimeType',
+        'fileSizeBytes', 'pageCount', 'supplierId', 'supplierName', 'normalizedSupplier',
+        'supplierGstin', 'invoiceNumber', 'normalizedInvoiceNumber', 'financialYear',
+        'poNumber', 'linkedOrderId', 'invoiceDate', 'currencySymbol', 'placeOfSupplyStateCode',
+        'lineItems', 'subtotalPaise', 'cgstPaise', 'sgstPaise', 'igstPaise', 'taxPaise',
+        'taxRate', 'totalPaise', 'extraPaise', 'bankName', 'bankAccountLast4',
+        'bankAccountHmac', 'bankIfsc', 'bankChangeConfirmed', 'bankConfirmedBy',
+        'bankConfirmedAt', 'status', 'archived', 'headline', 'headlineNote', 'shortSummary',
+        'comparisonTitle', 'expectedLabel', 'expectedValue', 'actualLabel', 'actualValue',
+        'problems', 'checkedItems', 'notCheckedItems', 'checkingSteps', 'emailDraft',
+        'bankChangeCallNotice', 'promptInjectionDetected', 'decisionBy', 'decisionReason',
+        'decidedAt', 'uniqueApprovalKey', 'createdAt', 'updatedAt'
+      ];
+      let allowedKeys = [
+        'id', 'companyId', 'uploadedBy', 'sourceType', 'storagePath', 'fileMimeType',
+        'fileSizeBytes', 'pageCount', 'supplierId', 'supplierName', 'normalizedSupplier',
+        'supplierGstin', 'invoiceNumber', 'normalizedInvoiceNumber', 'financialYear',
+        'poNumber', 'linkedOrderId', 'invoiceDate', 'dueDate', 'currencySymbol',
+        'placeOfSupplyStateCode', 'lineItems', 'confirmedItemMatches', 'subtotalPaise',
+        'cgstPaise', 'sgstPaise', 'igstPaise', 'taxPaise', 'taxRate', 'totalPaise',
+        'extraPaise', 'bankName', 'bankAccountLast4', 'bankAccountHmac', 'bankIfsc',
+        'bankChangeConfirmed', 'bankConfirmedBy', 'bankConfirmedAt', 'status', 'archived',
+        'headline', 'headlineNote', 'shortSummary', 'comparisonTitle', 'expectedLabel',
+        'expectedValue', 'actualLabel', 'actualValue', 'problems', 'checkedItems',
+        'notCheckedItems', 'checkingSteps', 'emailDraft', 'bankChangeCallNotice',
+        'promptInjectionDetected', 'decisionBy', 'decisionReason', 'decidedAt',
+        'uniqueApprovalKey', 'paidAt', 'paymentReference', 'paidBy', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys) && data.keys().hasOnly(allowedKeys);
+    }
+
+    function isValidInvoiceMeta(data) {
+      return isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        isValidId(data.uploadedBy) &&
+        data.sourceType in ['camera', 'photo', 'pdf'] &&
+        data.storagePath is string && data.storagePath.size() <= 512 &&
+        data.fileMimeType is string && data.fileMimeType.size() <= 80 &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 10485760 &&
+        data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 5 &&
+        data.supplierId is string && data.supplierId.size() <= 128 &&
+        data.supplierName is string && data.supplierName.size() <= 160 &&
+        data.normalizedSupplier is string && data.normalizedSupplier.size() <= 160 &&
+        data.supplierGstin is string && data.supplierGstin.size() <= 15 &&
+        data.invoiceNumber is string && data.invoiceNumber.size() <= 80 &&
+        data.normalizedInvoiceNumber is string && data.normalizedInvoiceNumber.size() <= 80 &&
+        data.financialYear is string && data.financialYear.size() <= 16 &&
+        data.poNumber is string && data.poNumber.size() <= 64 &&
+        data.linkedOrderId is string && data.linkedOrderId.size() <= 128 &&
+        data.invoiceDate is string && data.invoiceDate.size() <= 10 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 8 &&
+        data.placeOfSupplyStateCode is string && data.placeOfSupplyStateCode.size() <= 2;
+    }
+
+    function isValidInvoiceMoney(data) {
+      return data.lineItems is list && data.lineItems.size() <= 100 &&
+        (data.lineItems.size() == 0 || data.lineItems[0] is map) &&
+        data.subtotalPaise is int && data.subtotalPaise >= 0 &&
+        data.cgstPaise is int && data.cgstPaise >= 0 &&
+        data.sgstPaise is int && data.sgstPaise >= 0 &&
+        data.igstPaise is int && data.igstPaise >= 0 &&
+        data.taxPaise is int && data.taxPaise >= 0 &&
+        data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50 &&
+        data.totalPaise is int && data.totalPaise >= 0 &&
+        data.extraPaise is int && data.extraPaise >= 0 &&
+        data.bankName is string && data.bankName.size() <= 100 &&
+        data.bankAccountLast4 is string && data.bankAccountLast4.size() <= 8 &&
+        data.bankAccountHmac is string && data.bankAccountHmac.size() <= 128 &&
+        data.bankIfsc is string && data.bankIfsc.size() <= 16 &&
+        data.bankChangeConfirmed is bool &&
+        data.bankConfirmedBy is string && data.bankConfirmedBy.size() <= 128 &&
+        data.bankConfirmedAt is string && data.bankConfirmedAt.size() <= 40;
+    }
+
+    function isValidInvoiceState(data) {
+      return data.status in ['checking', 'needs_check', 'waiting_approval', 'approved', 'sent_back'] &&
+        data.archived is bool &&
+        data.headline is string && data.headline.size() <= 200 &&
+        data.headlineNote is string && data.headlineNote.size() <= 400 &&
+        data.shortSummary is string && data.shortSummary.size() <= 200 &&
+        data.comparisonTitle is string && data.comparisonTitle.size() <= 160 &&
+        data.expectedLabel is string && data.expectedLabel.size() <= 120 &&
+        data.expectedValue is string && data.expectedValue.size() <= 120 &&
+        data.actualLabel is string && data.actualLabel.size() <= 120 &&
+        data.actualValue is string && data.actualValue.size() <= 120 &&
+        data.problems is list && data.problems.size() <= 30 &&
+        (data.problems.size() == 0 || data.problems[0] is map) &&
+        data.checkedItems is list && data.checkedItems.size() <= 20 &&
+        (data.checkedItems.size() == 0 || data.checkedItems[0] is map) &&
+        data.notCheckedItems is list && data.notCheckedItems.size() <= 12 &&
+        (data.notCheckedItems.size() == 0 || data.notCheckedItems[0] is map) &&
+        data.checkingSteps is list && data.checkingSteps.size() <= 10 &&
+        (data.checkingSteps.size() == 0 || data.checkingSteps[0] is map) &&
+        data.emailDraft is string && data.emailDraft.size() <= 4000 &&
+        data.bankChangeCallNotice is string && data.bankChangeCallNotice.size() <= 400 &&
+        data.promptInjectionDetected is bool &&
+        data.decisionBy is string && data.decisionBy.size() <= 128 &&
+        data.decisionReason is string && data.decisionReason.size() <= 400 &&
+        data.decidedAt is string && data.decidedAt.size() <= 40 &&
+        data.uniqueApprovalKey is string && data.uniqueApprovalKey.size() <= 128 &&
+        isTimestampOrIso(data.createdAt) &&
+        isTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidInvoiceExtras(data) {
+      return (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 10)) &&
+        (!('confirmedItemMatches' in data) || (data.confirmedItemMatches is map && data.confirmedItemMatches.size() <= 100)) &&
+        (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 10)) &&
+        (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 80)) &&
+        (!('paidBy' in data) || (data.paidBy is string && data.paidBy.size() <= 128));
+    }
+
+    function isValidInvoice(data) {
+      return isValidInvoiceKeys(data) &&
+        isValidInvoiceMeta(data) &&
+        isValidInvoiceMoney(data) &&
+        isValidInvoiceState(data) &&
+        isValidInvoiceExtras(data);
+    }
+
+    function isValidInvoiceFile(data) {
+      return data.keys().hasAll(['invoiceId', 'companyId', 'mimeType', 'dataUrl', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['invoiceId', 'companyId', 'mimeType', 'dataUrl', 'createdBy', 'createdAt']) &&
+        isValidId(data.invoiceId) &&
+        isValidId(data.companyId) &&
+        data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80 &&
+        data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 750000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'companyId', 'actorUid', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'actorUid', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        isValidId(data.actorUid) &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 64 &&
+        data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 32 &&
+        data.targetId is string && data.targetId.size() <= 128 &&
+        data.summary is string && data.summary.size() <= 240 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUniqueApproval(data) {
+      return data.keys().hasAll(['key', 'companyId', 'invoiceId', 'approvedBy', 'createdAt']) &&
+        data.keys().hasOnly(['key', 'companyId', 'invoiceId', 'approvedBy', 'createdAt']) &&
+        isValidId(data.key) &&
+        isValidId(data.companyId) &&
+        isValidId(data.invoiceId) &&
+        isValidId(data.approvedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUploadLock(data) {
+      return data.keys().hasAll(['key', 'companyId', 'invoiceId', 'uploadedBy', 'createdAt']) &&
+        data.keys().hasOnly(['key', 'companyId', 'invoiceId', 'uploadedBy', 'createdAt']) &&
+        isValidId(data.key) &&
+        isValidId(data.companyId) &&
+        isValidId(data.invoiceId) &&
+        isValidId(data.uploadedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAiUsage(data) {
+      return data.keys().hasAll(['date', 'companyCount', 'byUser', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'companyCount', 'byUser', 'updatedAt']) &&
+        data.date is string && data.date.size() == 10 &&
+        data.companyCount is int && data.companyCount >= 0 && data.companyCount <= 5000 &&
+        data.byUser is map && data.byUser.size() <= 200 &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (PII isolated strictly to owner)
     match /users/{userId} {
       allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
       allow list: if false;
-      allow create: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == authEmailLower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().companyId == '' && incoming().role == 'none') ||
+          (
+            isValidId(incoming().companyId) &&
+            getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)).data.role == incoming().role
+          )
+        );
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['theme']) &&
-        request.resource.data.theme in ['clear', 'genz'];
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Update theme preference
+          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'updatedAt']) ||
+          // Action 2: Link profile to a company where user has a verified member record
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'role', 'displayName', 'updatedAt']) &&
+            isValidId(incoming().companyId) &&
+            getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)).data.role == incoming().role
+          )
+        );
       allow delete: if false;
     }
 
-    // Invites: readable by invited user or members of that company; all writes are server-only
+    // 2. Team Invites
     match /invites/{inviteId} {
       allow get: if isVerifiedUser() && isValidId(inviteId) && (
-        resource.data.email == authEmailLower() ||
-        isMember(resource.data.companyId)
+        existing().email == authEmailLower() ||
+        isMember(existing().companyId)
       );
       allow list: if isVerifiedUser() && (
-        resource.data.email == authEmailLower() ||
-        isMember(resource.data.companyId)
+        existing().email == authEmailLower() ||
+        isMember(existing().companyId)
       );
-      allow write: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isCompanyOwner(incoming().companyId);
+      allow update: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvite(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().companyId == existing().companyId &&
+        incoming().companyName == existing().companyName &&
+        incoming().email == existing().email &&
+        incoming().role == existing().role &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          // Action 1: Owner revokes pending invite
+          (isCompanyOwner(existing().companyId) && incoming().status == 'revoked') ||
+          // Action 2: Invited recipient accepts pending invite atomically with member creation
+          (
+            existing().email == authEmailLower() &&
+            incoming().status == 'accepted' &&
+            existsAfter(/databases/$(database)/documents/companies/$(existing().companyId)/members/$(request.auth.uid))
+          )
+        );
+      allow delete: if false;
     }
 
-    // Companies: members may read ONLY their own company; ALL writes are server-only
+    // 3. Companies & Subcollections
     match /companies/{companyId} {
-      allow get: if isMember(companyId);
+      allow get: if isValidId(companyId) && isMember(companyId);
       allow list: if false;
-      allow write: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().id == companyId &&
+        incoming().ownerUid == request.auth.uid &&
+        (!('memberCount' in incoming()) || incoming().memberCount == 1) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Owner updates company check settings
+          (
+            isCompanyOwner(companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'gstin', 'roundingTolerancePaise', 'priceTolerancePct',
+              'highValueThresholdPaise', 'requireOwnerForBankChange', 'defaultGstRate',
+              'allowedGstRates', 'dailyAiLimitPerUser', 'dailyAiLimitPerCompany', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Invited user joining increments memberCount atomically with member creation
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            !exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)) &&
+            incoming().memberCount == (('memberCount' in existing() ? existing().memberCount : 1) + 1)
+          ) ||
+          // Action 3: Owner updates memberCount after removing a member or backfilling legacy company
+          (
+            isCompanyOwner(companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            incoming().memberCount >= 1 &&
+            (
+              !('memberCount' in existing()) ||
+              incoming().memberCount == existing().memberCount - 1
+            )
+          )
+        );
+      allow delete: if false;
 
       match /members/{memberUid} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(memberUid) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming()) &&
+          incoming().uid == memberUid &&
+          incoming().companyId == companyId &&
+          incoming().joinedAt == request.time &&
+          memberUid == request.auth.uid &&
+          incoming().email == authEmailLower() &&
+          (
+            // Action 1: Founding owner created atomically with new company
+            (
+              incoming().role == 'owner' &&
+              incoming().invitedBy == request.auth.uid &&
+              incoming().inviteId == '' &&
+              !exists(/databases/$(database)/documents/companies/$(companyId)) &&
+              getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerUid == request.auth.uid
+            ) ||
+            // Action 2: Joining via verified pending invite atomically marked accepted
+            (
+              isValidId(incoming().inviteId) &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == authEmailLower() &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.companyId == companyId &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == incoming().role &&
+              getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming()) &&
+          memberUid != request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().companyId == existing().companyId &&
+          incoming().email == existing().email &&
+          incoming().displayName == existing().displayName &&
+          incoming().invitedBy == existing().invitedBy &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role']) &&
+          isCompanyOwner(companyId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(memberUid) &&
+          memberUid != request.auth.uid &&
+          isCompanyOwner(companyId);
       }
 
       match /suppliers/{supplierId} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(supplierId) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(supplierId) &&
+          isValidSupplier(incoming()) &&
+          incoming().id == supplierId &&
+          incoming().companyId == companyId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWriter(companyId);
+        allow update: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(supplierId) &&
+          isValidSupplier(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Writer updates supplier contact, GSTIN, or confirmed bank details
+            (
+              isWriter(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'normalizedName', 'gstin', 'phone', 'bankName', 'bankAccountLast4',
+                'bankAccountHmac', 'bankIfsc', 'bankConfirmedBy', 'bankConfirmedBySecond',
+                'bankConfirmedNote', 'updatedAt'
+              ])
+            ) ||
+            // Action 2: Owner merges duplicate supplier into an existing primary supplier
+            (
+              isCompanyOwner(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['mergedIntoSupplierId', 'updatedAt']) &&
+              isValidId(incoming().mergedIntoSupplierId) &&
+              incoming().mergedIntoSupplierId != supplierId &&
+              exists(/databases/$(database)/documents/companies/$(companyId)/suppliers/$(incoming().mergedIntoSupplierId))
+            )
+          );
+        allow delete: if false;
       }
 
       match /orders/{orderId} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(orderId) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(orderId) &&
+          isValidOrder(incoming()) &&
+          incoming().id == orderId &&
+          incoming().companyId == companyId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWriter(companyId);
+        allow update: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(orderId) &&
+          isValidOrder(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Writer updates cumulative billedQty on order items
+            (
+              isWriter(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt'])
+            ) ||
+            // Action 2: Owner re-links order to surviving supplier during supplier merge
+            (
+              isCompanyOwner(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['supplierId', 'supplierName', 'supplierGstin', 'updatedAt']) &&
+              isValidId(incoming().supplierId) &&
+              exists(/databases/$(database)/documents/companies/$(companyId)/suppliers/$(incoming().supplierId))
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /uniqueOrders/{key} {
+        allow get: if isValidId(companyId) && isValidId(key) && isMember(companyId);
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(key) &&
+          isValidUniqueOrder(incoming()) &&
+          incoming().key == key &&
+          incoming().companyId == companyId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isWriter(companyId);
+        allow update, delete: if false;
       }
 
       match /deliveries/{deliveryId} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(deliveryId) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(deliveryId) &&
+          isValidDelivery(incoming()) &&
+          incoming().id == deliveryId &&
+          incoming().companyId == companyId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isWriter(companyId) &&
+          existsAfter(/databases/$(database)/documents/companies/$(companyId)/orders/$(incoming().orderId));
+        allow update, delete: if false;
       }
 
       match /invoices/{invoiceId} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(invoiceId) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(invoiceId) &&
+          isValidInvoice(incoming()) &&
+          incoming().id == invoiceId &&
+          incoming().companyId == companyId &&
+          incoming().uploadedBy == request.auth.uid &&
+          incoming().archived == false &&
+          incoming().status in ['checking', 'needs_check', 'waiting_approval'] &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isWriter(companyId);
+        allow update: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(invoiceId) &&
+          isValidInvoice(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().uploadedBy == existing().uploadedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().archived == false &&
+          isWriter(companyId) &&
+          (
+            // Action 1: Finish checking / Recheck / Inline edit / Confirm PO item match (non-decided only)
+            (
+              existing().status in ['checking', 'needs_check', 'waiting_approval'] &&
+              incoming().status in ['needs_check', 'waiting_approval'] &&
+              incoming().archived == false &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'supplierId', 'supplierName', 'normalizedSupplier', 'supplierGstin',
+                'invoiceNumber', 'normalizedInvoiceNumber', 'financialYear', 'poNumber',
+                'linkedOrderId', 'invoiceDate', 'dueDate', 'currencySymbol',
+                'placeOfSupplyStateCode', 'lineItems', 'confirmedItemMatches',
+                'subtotalPaise', 'cgstPaise', 'sgstPaise', 'igstPaise', 'taxPaise',
+                'taxRate', 'totalPaise', 'extraPaise', 'bankName', 'bankAccountLast4',
+                'bankAccountHmac', 'bankIfsc', 'status', 'headline', 'headlineNote',
+                'shortSummary', 'comparisonTitle', 'expectedLabel', 'expectedValue',
+                'actualLabel', 'actualValue', 'problems', 'checkedItems',
+                'notCheckedItems', 'checkingSteps', 'emailDraft', 'bankChangeCallNotice',
+                'promptInjectionDetected', 'updatedAt'
+              ])
+            ) ||
+            // Action 2: Bank account confirmation (second person required once team has >1 member; solo owner allowed)
+            (
+              existing().status in ['needs_check', 'waiting_approval'] &&
+              (existing().uploadedBy != request.auth.uid || isSoloCompanyOwner(companyId)) &&
+              incoming().bankChangeConfirmed == true &&
+              incoming().bankConfirmedBy == request.auth.uid &&
+              incoming().status in ['needs_check', 'waiting_approval'] &&
+              (!companyRequiresOwnerForBank(companyId) || isCompanyOwner(companyId)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'supplierId', 'bankChangeConfirmed', 'bankConfirmedBy', 'bankConfirmedAt',
+                'status', 'headline', 'headlineNote', 'shortSummary', 'problems',
+                'checkedItems', 'emailDraft', 'bankChangeCallNotice', 'updatedAt'
+              ])
+            ) ||
+            // Action 3: Approve (second person required once team has >1 member; solo owner allowed with >=5 char reason)
+            (
+              existing().status in ['needs_check', 'waiting_approval'] &&
+              (
+                existing().uploadedBy != request.auth.uid ||
+                (isSoloCompanyOwner(companyId) && incoming().decisionReason.size() >= 5)
+              ) &&
+              incoming().status == 'approved' &&
+              incoming().decisionBy == request.auth.uid &&
+              (
+                incoming().uniqueApprovalKey == '' ||
+                existsAfter(/databases/$(database)/documents/companies/$(companyId)/uniqueApprovals/$(incoming().uniqueApprovalKey))
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'decisionBy', 'decisionReason', 'decidedAt', 'uniqueApprovalKey', 'updatedAt'
+              ])
+            ) ||
+            // Action 4: Send back (cannot send back while checking or after decided)
+            (
+              existing().status in ['needs_check', 'waiting_approval'] &&
+              incoming().status == 'sent_back' &&
+              incoming().decisionBy == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'decisionBy', 'emailDraft', 'decidedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action 5: Owner-only archive (only non-decided invoices)
+            (
+              existing().status in ['checking', 'needs_check', 'waiting_approval'] &&
+              isCompanyOwner(companyId) &&
+              incoming().archived == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+            ) ||
+            // Action 6: Record one-time payout on an approved invoice (status & amounts remain permanently locked)
+            (
+              existing().status == 'approved' &&
+              (!('paidAt' in existing()) || existing().paidAt == '') &&
+              incoming().paidAt is string && incoming().paidAt.size() == 10 &&
+              incoming().paidBy == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'paidAt', 'paymentReference', 'paidBy', 'dueDate', 'updatedAt'
+              ])
+            ) ||
+            // Action 7: Update due date on an approved unpaid invoice
+            (
+              existing().status == 'approved' &&
+              (!('paidAt' in existing()) || existing().paidAt == '') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'updatedAt'])
+            ) ||
+            // Action 8: Owner re-links invoice supplierId during duplicate supplier merge
+            (
+              isCompanyOwner(companyId) &&
+              isValidId(incoming().supplierId) &&
+              exists(/databases/$(database)/documents/companies/$(companyId)/suppliers/$(incoming().supplierId)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['supplierId', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
       }
 
-      // Immutable audit log: members can read, NOBODY can edit or delete from browser
+      match /invoiceFiles/{invoiceId} {
+        allow get: if isValidId(companyId) && isValidId(invoiceId) && isMember(companyId);
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(invoiceId) &&
+          isValidInvoiceFile(incoming()) &&
+          incoming().invoiceId == invoiceId &&
+          incoming().companyId == companyId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isWriter(companyId);
+        allow update, delete: if false;
+      }
+
       match /auditLogs/{logId} {
-        allow get, list: if isMember(companyId);
-        allow write: if false;
+        allow get: if isValidId(companyId) && isValidId(logId) && isMember(companyId);
+        allow list: if isMember(companyId);
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming()) &&
+          incoming().id == logId &&
+          incoming().companyId == companyId &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (
+            isWriter(companyId) ||
+            existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid))
+          );
+        allow update, delete: if false;
       }
 
-      // Server-only internal collections
       match /uniqueApprovals/{key} {
-        allow read, write: if false;
+        allow get: if isValidId(companyId) && isValidId(key) && isMember(companyId);
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(key) &&
+          isValidUniqueApproval(incoming()) &&
+          incoming().key == key &&
+          incoming().companyId == companyId &&
+          incoming().approvedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isWriter(companyId);
+        allow update, delete: if false;
+      }
+
+      match /uploadLocks/{key} {
+        allow get: if isValidId(companyId) && isValidId(key) && isMember(companyId);
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(key) &&
+          isValidUploadLock(incoming()) &&
+          incoming().key == key &&
+          incoming().companyId == companyId &&
+          incoming().uploadedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isWriter(companyId);
+        allow update, delete: if false;
       }
 
       match /aiUsage/{dayKey} {
-        allow read, write: if false;
+        allow get: if isValidId(companyId) && isValidId(dayKey) && isMember(companyId);
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(dayKey) &&
+          isValidAiUsage(incoming()) &&
+          incoming().date == dayKey &&
+          incoming().updatedAt == request.time &&
+          isWriter(companyId);
+        allow update: if isVerifiedUser() &&
+          isValidId(companyId) &&
+          isValidId(dayKey) &&
+          isValidAiUsage(incoming()) &&
+          incoming().date == existing().date &&
+          incoming().companyCount >= existing().companyCount &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['companyCount', 'byUser', 'updatedAt']) &&
+          isWriter(companyId);
+        allow delete: if false;
       }
     }
   }
