@@ -1,44 +1,59 @@
-import type { InvoiceRecord, ThemeMode } from '../types/invoice';
-import { formatMoney } from '../lib/verification';
+import type { InvoiceRecord, ThemeMode, VerificationProblem } from '../types/invoice';
+import { formatPaise } from '../lib/verification';
 
 interface SummaryScreenProps {
   invoices: InvoiceRecord[];
   theme: ThemeMode;
 }
 
+const PROBLEM_CATEGORIES: Array<{
+  label: string;
+  codes: VerificationProblem['code'][];
+  serious?: boolean;
+}> = [
+  { label: 'Price', codes: ['PRICE_OVERCHARGE', 'ITEM_NOT_ON_ORDER'] },
+  { label: 'Quantity', codes: ['QTY_EXCEEDS_RECEIVED', 'QTY_EXCEEDS_ORDERED'] },
+  { label: 'GST', codes: ['GST_AMOUNT_MISMATCH', 'GST_RATE_DISALLOWED', 'GST_RATE_ORDER_MISMATCH', 'TAX_TYPE_MISMATCH'] },
+  { label: 'GSTIN', codes: ['INVALID_GSTIN', 'GSTIN_MISMATCH'] },
+  { label: 'Math', codes: ['TOTAL_MATH_MISMATCH', 'SUBTOTAL_MISMATCH', 'LINE_ITEM_MATH_ERROR'] },
+  { label: 'Duplicate', codes: ['DUPLICATE_INVOICE'] },
+  { label: 'Bank change', codes: ['BANK_ACCOUNT_CHANGED', 'BANK_ACCOUNT_UNCONFIRMED'], serious: true },
+  { label: 'Safety / Missing', codes: ['PROMPT_INJECTION_DETECTED', 'MISSING_REQUIRED_FIELDS'], serious: true },
+];
+
 export function SummaryScreen({ invoices, theme }: SummaryScreenProps) {
   const isGenZ = theme === 'genz';
 
-  const extraCaught = invoices.reduce((sum, inv) => sum + (Number(inv.extraAmount) || 0), 0);
+  const extraCaughtPaise = invoices.reduce((sum, inv) => sum + (Number(inv.extraPaise) || 0), 0);
   const invoicesChecked = invoices.length;
-  const needYou = invoices.filter((inv) => inv.status === 'pending').length;
+  const needYou = invoices.filter(
+    (inv) => inv.status === 'needs_check' || inv.status === 'waiting_approval' || inv.status === 'checking'
+  ).length;
 
-  const issueTypes: Array<{ label: string; serious?: boolean }> = [
-    { label: 'Price' },
-    { label: 'Quantity' },
-    { label: 'GST' },
-    { label: 'GSTIN' },
-    { label: 'Math' },
-    { label: 'Duplicate' },
-    { label: 'Bank change', serious: true },
-  ];
-
-  const counts = issueTypes
-    .map((t) => ({
-      ...t,
-      count: invoices.filter((inv) => inv.issueType === t.label).length,
-    }))
-    .sort((a, b) => b.count - a.count);
+  const counts = PROBLEM_CATEGORIES.map((cat) => ({
+    label: cat.label,
+    serious: cat.serious,
+    count: invoices.reduce(
+      (acc, inv) =>
+        acc + (inv.problems || []).filter((p) => cat.codes.includes(p.code)).length,
+      0
+    ),
+  })).sort((a, b) => b.count - a.count);
 
   const maxCount = Math.max(1, ...counts.map((c) => c.count));
 
   const supplierIssueMap = new Map<string, { name: string; issues: number; hasSerious: boolean }>();
   for (const inv of invoices) {
-    if (inv.severity === 'ok') continue;
-    const key = inv.normalizedSupplier || inv.supplierName.toLowerCase();
-    const prev = supplierIssueMap.get(key) || { name: inv.supplierName, issues: 0, hasSerious: false };
-    prev.issues += 1;
-    if (inv.severity === 'serious') prev.hasSerious = true;
+    const probs = inv.problems || [];
+    if (probs.length === 0) continue;
+    const key = inv.normalizedSupplier || (inv.supplierName || 'unknown').toLowerCase();
+    const prev = supplierIssueMap.get(key) || {
+      name: inv.supplierName || 'Missing supplier name',
+      issues: 0,
+      hasSerious: false,
+    };
+    prev.issues += probs.length;
+    if (probs.some((p) => p.severity === 'serious')) prev.hasSerious = true;
     supplierIssueMap.set(key, prev);
   }
   const topSuppliers = Array.from(supplierIssueMap.values())
@@ -55,7 +70,7 @@ export function SummaryScreen({ invoices, theme }: SummaryScreenProps) {
       <section className="flex flex-col md:grid md:grid-cols-3 gap-md md:gap-lg" aria-label="Key totals">
         <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-xs card-pop overflow-hidden min-w-0">
           <span className="font-display text-[clamp(1.5rem,4.5vw,2.25rem)] leading-tight text-on-surface tabular-nums break-words">
-            {formatMoney(extraCaught)}
+            {formatPaise(extraCaughtPaise)}
           </span>
           <span className="font-body text-body-md text-on-surface-variant">
             extra charges caught

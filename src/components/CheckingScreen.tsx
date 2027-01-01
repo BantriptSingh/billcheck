@@ -1,22 +1,16 @@
-import type { CheckingStep } from '../types/invoice';
+import type { CheckingStepRecord } from '../types/invoice';
 
 interface CheckingScreenProps {
-  steps: CheckingStep[];
-  completedCount: number;
+  steps: CheckingStepRecord[];
   error?: string | null;
   onCancel?: () => void;
 }
 
-export function CheckingScreen({
-  steps,
-  completedCount,
-  error,
-  onCancel,
-}: CheckingScreenProps) {
+export function CheckingScreen({ steps, error, onCancel }: CheckingScreenProps) {
   return (
     <main className="flex-1 px-lg md:px-2xl pt-xl pb-2xl max-w-[42rem] w-full flex flex-col gap-xl">
       <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-background text-balance">
-        Checking invoice
+        {error ? 'Could not finish checking' : 'Checking invoice'}
       </h1>
 
       <section
@@ -24,9 +18,22 @@ export function CheckingScreen({
         aria-label="Checking steps"
       >
         {steps.map((step, index) => {
-          const isDone = index < completedCount;
-          const isCurrent = index === completedCount;
           const isLast = index === steps.length - 1;
+          const isDone = step.state === 'done';
+          const isFailed = step.state === 'failed';
+          const isRunning = step.state === 'running';
+
+          const statusTone = isFailed || step.status === 'serious'
+            ? 'text-status-serious'
+            : step.status === 'check'
+              ? 'text-status-check'
+              : 'text-status-ok';
+
+          const badgeTone = isFailed || step.status === 'serious'
+            ? 'bg-status-serious-bg text-status-serious border-status-serious'
+            : step.status === 'check'
+              ? 'bg-status-check-bg text-status-check border-status-check'
+              : 'bg-status-ok-bg text-status-ok border-status-ok';
 
           return (
             <div
@@ -38,18 +45,19 @@ export function CheckingScreen({
               <div className="flex items-center gap-md min-w-0">
                 {isDone ? (
                   <span
-                    className={`material-symbols-outlined icon-filled text-title-md shrink-0 ${
-                      step.doneStatus === 'serious'
-                        ? 'text-status-serious'
-                        : step.doneStatus === 'check'
-                          ? 'text-status-check'
-                          : 'text-status-ok'
-                    }`}
+                    className={`material-symbols-outlined icon-filled text-title-md shrink-0 ${statusTone}`}
                     aria-hidden="true"
                   >
-                    {step.doneStatus === 'ok' ? 'check_circle' : 'error'}
+                    {step.status === 'ok' ? 'check_circle' : 'error'}
                   </span>
-                ) : isCurrent ? (
+                ) : isFailed ? (
+                  <span
+                    className="material-symbols-outlined icon-filled text-status-serious text-title-md shrink-0"
+                    aria-hidden="true"
+                  >
+                    cancel
+                  </span>
+                ) : isRunning ? (
                   <span
                     className="material-symbols-outlined text-status-check text-title-md shrink-0 animate-pulse"
                     aria-hidden="true"
@@ -67,9 +75,9 @@ export function CheckingScreen({
 
                 <span
                   className={`truncate ${
-                    isCurrent
+                    isRunning
                       ? 'font-title text-title-md text-on-surface'
-                      : isDone
+                      : isDone || isFailed
                         ? 'font-body text-body-lg text-on-surface'
                         : 'font-body text-body-lg text-on-surface-variant/70'
                   }`}
@@ -78,21 +86,15 @@ export function CheckingScreen({
                 </span>
               </div>
 
-              {isDone ? (
+              {isDone || isFailed ? (
                 <span
-                  className={`px-sm md:px-md py-xs rounded-full border font-label text-label-sm whitespace-nowrap shrink-0 ${
-                    step.doneStatus === 'serious'
-                      ? 'bg-status-serious-bg text-status-serious border-status-serious'
-                      : step.doneStatus === 'check'
-                        ? 'bg-status-check-bg text-status-check border-status-check'
-                        : 'bg-status-ok-bg text-status-ok border-status-ok'
-                  }`}
+                  className={`px-sm md:px-md py-xs rounded-full border font-label text-label-sm whitespace-nowrap shrink-0 ${badgeTone}`}
                 >
-                  {step.doneText}
+                  {step.statusText || (isFailed ? 'Failed' : 'OK')}
                 </span>
-              ) : isCurrent ? (
+              ) : isRunning ? (
                 <span className="px-sm md:px-md py-xs rounded-full bg-status-check-bg text-status-check border border-status-check font-label text-label-sm whitespace-nowrap shrink-0">
-                  Check
+                  Running
                 </span>
               ) : (
                 <span className="px-sm md:px-md py-xs font-label text-label-sm text-on-surface-variant/60 shrink-0">

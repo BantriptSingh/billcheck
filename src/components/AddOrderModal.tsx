@@ -1,19 +1,36 @@
 import { useState, type FormEvent } from 'react';
 import type { InvoiceRecord } from '../types/invoice';
+import { paiseToRupeesString, rupeesToPaise } from '../lib/verification';
+
+interface DraftOrderItem {
+  itemId: string;
+  description: string;
+  orderedQty: string;
+  deliveredQty: string;
+  unitPriceRupees: string;
+  gstRate: string;
+}
 
 interface AddOrderModalProps {
   open: boolean;
   invoice: InvoiceRecord;
   defaultGstRate: number;
   onClose: () => void;
-  onSave: (order: {
+  onSave: (input: {
     poNumber: string;
     supplierName: string;
-    itemDescription: string;
-    orderedQty: number;
-    receivedQty: number;
-    unitPrice: number;
-    gstRate: number;
+    supplierGstin: string;
+    items: Array<{
+      itemId: string;
+      description: string;
+      orderedQty: string;
+      unitPricePaise: number;
+      gstRate: number;
+    }>;
+    deliveredItems: Array<{
+      itemId: string;
+      deliveredQty: string;
+    }>;
   }) => Promise<void>;
 }
 
@@ -24,36 +41,77 @@ export function AddOrderModal({
   onClose,
   onSave,
 }: AddOrderModalProps) {
-  const firstItem = invoice.lineItems[0];
+  const initialItems: DraftOrderItem[] =
+    invoice.lineItems.length > 0
+      ? invoice.lineItems.map((li, idx) => ({
+          itemId: `item-${idx + 1}`,
+          description: li.description || '',
+          orderedQty: li.qty || '',
+          deliveredQty: li.qty || '',
+          unitPriceRupees: li.unitPricePaise > 0 ? paiseToRupeesString(li.unitPricePaise) : '',
+          gstRate: String(li.gstRate || invoice.taxRate || defaultGstRate || 18),
+        }))
+      : [
+          {
+            itemId: 'item-1',
+            description: '',
+            orderedQty: '',
+            deliveredQty: '',
+            unitPriceRupees: '',
+            gstRate: String(invoice.taxRate || defaultGstRate || 18),
+          },
+        ];
+
   const [poNumber, setPoNumber] = useState(invoice.poNumber || '');
-  const [itemDescription, setItemDescription] = useState(firstItem?.description || '');
-  const [orderedQty, setOrderedQty] = useState(firstItem?.numericQty ? String(firstItem.numericQty) : '');
-  const [receivedQty, setReceivedQty] = useState(firstItem?.numericQty ? String(firstItem.numericQty) : '');
-  const [unitPrice, setUnitPrice] = useState(firstItem?.numericRate ? String(firstItem.numericRate) : '');
-  const [gstRate, setGstRate] = useState(String(invoice.taxRate || defaultGstRate || 18));
+  const [items, setItems] = useState<DraftOrderItem[]>(initialItems);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
+  const updateItem = (idx: number, patch: Partial<DraftOrderItem>) => {
+    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
+  };
+
+  const addRow = () => {
+    setItems((prev) => [
+      ...prev,
+      {
+        itemId: `item-${prev.length + 1}`,
+        description: '',
+        orderedQty: '',
+        deliveredQty: '',
+        unitPriceRupees: '',
+        gstRate: String(invoice.taxRate || defaultGstRate || 18),
+      },
+    ]);
+  };
+
+  const removeRow = (idx: number) => {
+    setItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!itemDescription.trim()) {
-      setError('Please enter what you ordered.');
+    if (items.length === 0 || items.some((i) => !i.description.trim())) {
+      setError('Every order item needs a name.');
       return;
     }
-    const oq = Number(orderedQty);
-    const rq = Number(receivedQty);
-    const up = Number(unitPrice);
-    const gr = Number(gstRate);
-    if (!Number.isFinite(oq) || oq < 0 || !Number.isFinite(rq) || rq < 0 || !Number.isFinite(up) || up < 0) {
-      setError('Quantities and price must be zero or positive numbers.');
-      return;
-    }
-    if (!Number.isFinite(gr) || gr < 0 || gr > 28) {
-      setError('GST rate must be between 0% and 28%.');
-      return;
-    }
+
+    const mappedItems = items.map((it, idx) => ({
+      itemId: it.itemId || `item-${idx + 1}`,
+      description: it.description.trim(),
+      orderedQty: String(Math.max(0, Number(it.orderedQty) || 0)),
+      unitPricePaise: Math.max(0, rupeesToPaise(it.unitPriceRupees)),
+      gstRate: Math.max(0, Math.min(50, Number(it.gstRate) || 0)),
+    }));
+
+    const deliveredItems = items
+      .map((it, idx) => ({
+        itemId: it.itemId || `item-${idx + 1}`,
+        deliveredQty: String(Math.max(0, Number(it.deliveredQty) || 0)),
+      }))
+      .filter((d) => Number(d.deliveredQty) > 0);
 
     setSaving(true);
     setError(null);
@@ -61,15 +119,13 @@ export function AddOrderModal({
       await onSave({
         poNumber: poNumber.trim(),
         supplierName: invoice.supplierName,
-        itemDescription: itemDescription.trim(),
-        orderedQty: oq,
-        receivedQty: rq,
-        unitPrice: up,
-        gstRate: gr,
+        supplierGstin: invoice.supplierGstin,
+        items: mappedItems,
+        deliveredItems,
       });
       onClose();
-    } catch {
-      setError('Could not save the order. Please try again.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the order. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -86,7 +142,7 @@ export function AddOrderModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-order-title"
-        className="relative z-50 w-full md:max-w-[32rem] max-h-[90vh] overflow-y-auto bg-surface border-t-2 md:border border-outline rounded-t-xl md:rounded-lg p-lg md:p-xl flex flex-col gap-md card-pop animate-sheet-up md:animate-fade-in"
+        className="relative z-50 w-full md:max-w-[36rem] max-h-[90vh] overflow-y-auto bg-surface border-t-2 md:border border-outline rounded-t-xl md:rounded-lg p-lg md:p-xl flex flex-col gap-md card-pop animate-sheet-up md:animate-fade-in"
       >
         <div className="flex items-center justify-between gap-md">
           <h2 id="add-order-title" className="font-headline text-title-lg text-on-surface">
@@ -105,7 +161,7 @@ export function AddOrderModal({
         </div>
 
         <p className="font-body text-body-md text-on-surface-variant">
-          For {invoice.supplierName}. We will re-check price and quantity right away.
+          For {invoice.supplierName || 'this supplier'}. The server will save the order and delivery, then re-check this invoice.
         </p>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-md">
@@ -118,92 +174,117 @@ export function AddOrderModal({
               type="text"
               value={poNumber}
               onChange={(e) => setPoNumber(e.target.value)}
-              placeholder="e.g. PO-1042"
+              placeholder="Order number on your PO"
               className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
             />
           </div>
 
-          <div className="flex flex-col gap-xs">
-            <label htmlFor="item-desc" className="font-label text-label-sm text-on-surface">
-              Item name
-            </label>
-            <input
-              id="item-desc"
-              type="text"
-              required
-              value={itemDescription}
-              onChange={(e) => setItemDescription(e.target.value)}
-              placeholder="e.g. Steel brackets"
-              className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
-            />
-          </div>
+          <div className="flex flex-col gap-md">
+            {items.map((item, idx) => (
+              <div
+                key={item.itemId}
+                className="border border-outline-subtle rounded-md p-md flex flex-col gap-sm bg-background/40"
+              >
+                <div className="flex items-center justify-between gap-sm">
+                  <span className="font-label text-label-sm text-on-surface">
+                    Item {idx + 1}
+                  </span>
+                  {items.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeRow(idx)}
+                      className="font-label text-label-sm text-status-serious underline underline-offset-4"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
 
-          <div className="grid grid-cols-2 gap-md">
-            <div className="flex flex-col gap-xs">
-              <label htmlFor="ordered-qty" className="font-label text-label-sm text-on-surface">
-                Ordered qty
-              </label>
-              <input
-                id="ordered-qty"
-                type="number"
-                min="0"
-                step="any"
-                required
-                value={orderedQty}
-                onChange={(e) => setOrderedQty(e.target.value)}
-                className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
-              />
-            </div>
+                <input
+                  type="text"
+                  required
+                  aria-label={`Item ${idx + 1} name`}
+                  value={item.description}
+                  onChange={(e) => updateItem(idx, { description: e.target.value })}
+                  placeholder="Item name"
+                  className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
+                />
 
-            <div className="flex flex-col gap-xs">
-              <label htmlFor="received-qty" className="font-label text-label-sm text-on-surface">
-                Received qty
-              </label>
-              <input
-                id="received-qty"
-                type="number"
-                min="0"
-                step="any"
-                required
-                value={receivedQty}
-                onChange={(e) => setReceivedQty(e.target.value)}
-                className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
-              />
-            </div>
-          </div>
+                <div className="grid grid-cols-2 gap-sm">
+                  <div className="flex flex-col gap-xs">
+                    <label className="font-label text-label-sm text-on-surface-variant">
+                      Ordered qty
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      required
+                      value={item.orderedQty}
+                      onChange={(e) => updateItem(idx, { orderedQty: e.target.value })}
+                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                    />
+                  </div>
 
-          <div className="grid grid-cols-2 gap-md">
-            <div className="flex flex-col gap-xs">
-              <label htmlFor="unit-price" className="font-label text-label-sm text-on-surface">
-                Agreed price each ({invoice.currencySymbol})
-              </label>
-              <input
-                id="unit-price"
-                type="number"
-                min="0"
-                step="any"
-                required
-                value={unitPrice}
-                onChange={(e) => setUnitPrice(e.target.value)}
-                className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
-              />
-            </div>
+                  <div className="flex flex-col gap-xs">
+                    <label className="font-label text-label-sm text-on-surface-variant">
+                      Received qty
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={item.deliveredQty}
+                      onChange={(e) => updateItem(idx, { deliveredQty: e.target.value })}
+                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                    />
+                  </div>
+                </div>
 
-            <div className="flex flex-col gap-xs">
-              <label htmlFor="order-gst" className="font-label text-label-sm text-on-surface">
-                GST rate (%)
-              </label>
-              <input
-                id="order-gst"
-                type="number"
-                min="0"
-                max="28"
-                step="any"
-                value={gstRate}
-                onChange={(e) => setGstRate(e.target.value)}
-                className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
-              />
-            </div>
+                <div className="grid grid-cols-2 gap-sm">
+                  <div className="flex flex-col gap-xs">
+                    <label className="font-label text-label-sm text-on-surface-variant">
+                      Agreed price each ({invoice.currencySymbol})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      required
+                      value={item.unitPriceRupees}
+                      onChange={(e) => updateItem(idx, { unitPriceRupees: e.target.value })}
+                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-xs">
+                    <label className="font-label text-label-sm text-on-surface-variant">
+                      GST rate (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="any"
+                      value={item.gstRate}
+                      onChange={(e) => updateItem(idx, { gstRate: e.target.value })}
+                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={addRow}
+              className="self-start inline-flex items-center gap-xs font-label text-label-sm text-on-surface underline underline-offset-4"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                add
+              </span>
+              <span>Add another item</span>
+            </button>
           </div>
 
           {error && (

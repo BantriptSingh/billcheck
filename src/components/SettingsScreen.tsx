@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { Company, MemberRole } from '../types/invoice';
-import { validateGstin } from '../lib/verification';
+import { OFFICIAL_GST_RATES_INDIA } from '../types/invoice';
+import { paiseToRupeesString, rupeesToPaise, validateGstin } from '../lib/verification';
 
 interface SettingsScreenProps {
   company: Company;
@@ -21,10 +22,17 @@ export function SettingsScreen({
 
   const [name, setName] = useState(company.name);
   const [gstin, setGstin] = useState(company.gstin);
-  const [roundingTolerance, setRoundingTolerance] = useState(String(company.roundingTolerance));
+  const [roundingRupees, setRoundingRupees] = useState(
+    paiseToRupeesString(company.roundingTolerancePaise)
+  );
   const [priceTolerancePct, setPriceTolerancePct] = useState(String(company.priceTolerancePct));
-  const [highValueThreshold, setHighValueThreshold] = useState(String(company.highValueThreshold));
+  const [highValueRupees, setHighValueRupees] = useState(
+    paiseToRupeesString(company.highValueThresholdPaise)
+  );
   const [defaultGstRate, setDefaultGstRate] = useState(String(company.defaultGstRate));
+  const [allowedRatesText, setAllowedRatesText] = useState(
+    (company.allowedGstRates?.length ? company.allowedGstRates : OFFICIAL_GST_RATES_INDIA).join(', ')
+  );
   const [requireOwnerForBankChange, setRequireOwnerForBankChange] = useState(
     company.requireOwnerForBankChange
   );
@@ -48,6 +56,20 @@ export function SettingsScreen({
       }
     }
 
+    const parsedRates = Array.from(
+      new Set(
+        allowedRatesText
+          .split(',')
+          .map((part) => Number(part.trim()))
+          .filter((n) => Number.isFinite(n) && n >= 0 && n <= 50)
+      )
+    ).sort((a, b) => a - b);
+
+    if (parsedRates.length === 0) {
+      setError('Enter at least one allowed GST rate between 0 and 50.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     setSavedMsg(false);
@@ -55,15 +77,17 @@ export function SettingsScreen({
       await onSaveSettings({
         name: name.trim(),
         gstin: cleanGstin,
-        roundingTolerance: Math.max(0, Math.min(500, Number(roundingTolerance) || 0)),
+        roundingTolerancePaise: Math.max(0, Math.min(50000, rupeesToPaise(roundingRupees))),
         priceTolerancePct: Math.max(0, Math.min(25, Number(priceTolerancePct) || 0)),
-        highValueThreshold: Math.max(0, Number(highValueThreshold) || 0),
-        defaultGstRate: Math.max(0, Math.min(28, Number(defaultGstRate) || 18)),
+        highValueThresholdPaise: Math.max(0, rupeesToPaise(highValueRupees)),
+        defaultGstRate: Math.max(0, Math.min(50, Number(defaultGstRate) || 18)),
+        allowedGstRates: parsedRates,
         requireOwnerForBankChange,
       });
+      setAllowedRatesText(parsedRates.join(', '));
       setSavedMsg(true);
-    } catch {
-      setError('Could not save settings. Please try again.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save settings. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -121,9 +145,10 @@ export function SettingsScreen({
               type="number"
               min="0"
               max="500"
+              step="0.01"
               disabled={!isOwner}
-              value={roundingTolerance}
-              onChange={(e) => setRoundingTolerance(e.target.value)}
+              value={roundingRupees}
+              onChange={(e) => setRoundingRupees(e.target.value)}
               className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums disabled:opacity-70"
             />
           </div>
@@ -153,9 +178,10 @@ export function SettingsScreen({
               id="set-high"
               type="number"
               min="0"
+              step="0.01"
               disabled={!isOwner}
-              value={highValueThreshold}
-              onChange={(e) => setHighValueThreshold(e.target.value)}
+              value={highValueRupees}
+              onChange={(e) => setHighValueRupees(e.target.value)}
               className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums disabled:opacity-70"
             />
           </div>
@@ -168,13 +194,32 @@ export function SettingsScreen({
               id="set-gst-rate"
               type="number"
               min="0"
-              max="28"
+              max="50"
+              step="any"
               disabled={!isOwner}
               value={defaultGstRate}
               onChange={(e) => setDefaultGstRate(e.target.value)}
               className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums disabled:opacity-70"
             />
           </div>
+        </div>
+
+        <div className="flex flex-col gap-xs">
+          <label htmlFor="set-allowed-gst" className="font-label text-label-sm text-on-surface">
+            Allowed GST rates (comma-separated %)
+          </label>
+          <input
+            id="set-allowed-gst"
+            type="text"
+            disabled={!isOwner}
+            value={allowedRatesText}
+            onChange={(e) => setAllowedRatesText(e.target.value)}
+            placeholder="Comma-separated tax rates"
+            className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background tabular-nums disabled:opacity-70"
+          />
+          <p className="font-body text-label-sm text-on-surface-variant">
+            Default slabs follow official GST Council rates effective Sept 22, 2025: 0%, 0.25%, 3%, 5%, 18%, 40%.
+          </p>
         </div>
 
         <label className="flex items-start gap-sm pt-xs cursor-pointer">

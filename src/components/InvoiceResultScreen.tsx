@@ -1,32 +1,40 @@
 import { useState } from 'react';
-import type { InvoiceRecord, MemberRole, ThemeMode } from '../types/invoice';
-import { formatMoney } from '../lib/verification';
+import type { InvoiceRecord, MemberRole, Severity, ThemeMode } from '../types/invoice';
+import { formatPaise } from '../lib/verification';
 import { StatusBadge } from './StatusBadge';
 import { InvoiceDocumentPreview } from './InvoiceDocumentPreview';
 
 interface InvoiceResultScreenProps {
   invoice: InvoiceRecord;
+  currentUserUid: string;
   userRole: MemberRole;
   requireOwnerForBankChange: boolean;
-  hasSavedBankForSupplier: boolean;
   theme: ThemeMode;
   onSendBack: () => void;
-  onApprove: () => void;
+  onApprove: (reason?: string) => Promise<void>;
+  onArchive: () => Promise<void>;
   onOpenAddOrder: () => void;
-  onSaveSupplierBank: (note: string) => Promise<void>;
   onConfirmBankChange: (note: string) => Promise<void>;
 }
 
+const STATUS_LABELS: Record<InvoiceRecord['status'], string> = {
+  checking: 'Checking',
+  needs_check: 'Needs check',
+  waiting_approval: 'Waiting approval',
+  approved: 'Approved',
+  sent_back: 'Sent back',
+};
+
 export function InvoiceResultScreen({
   invoice,
+  currentUserUid,
   userRole,
   requireOwnerForBankChange,
-  hasSavedBankForSupplier,
   theme,
   onSendBack,
   onApprove,
+  onArchive,
   onOpenAddOrder,
-  onSaveSupplierBank,
   onConfirmBankChange,
 }: InvoiceResultScreenProps) {
   const [showImageModal, setShowImageModal] = useState(false);
@@ -35,54 +43,102 @@ export function InvoiceResultScreen({
   const [bankBusy, setBankBusy] = useState(false);
   const [bankError, setBankError] = useState<string | null>(null);
 
+  const [showApproveReason, setShowApproveReason] = useState(false);
+  const [approveReason, setApproveReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const canWrite = userRole === 'owner' || userRole === 'reviewer';
   const isOwner = userRole === 'owner';
-  const needsOwnerForBank =
-    invoice.issueType === 'Bank change' &&
-    !invoice.bankChangeConfirmed &&
-    requireOwnerForBankChange &&
-    !isOwner;
+  const isUploader = invoice.uploadedBy === currentUserUid;
+  const isDecided = invoice.status === 'approved' || invoice.status === 'sent_back';
+  const isChecking = invoice.status === 'checking';
 
-  const hasBankOnInvoice = Boolean(invoice.bankAccountHash || invoice.bankAccountLast4);
-  const canSaveNewBank =
-    canWrite && hasBankOnInvoice && !hasSavedBankForSupplier && invoice.issueType !== 'Bank change';
-  const canConfirmBankChange =
-    isOwner && invoice.issueType === 'Bank change' && !invoice.bankChangeConfirmed;
+  const problems = invoice.problems || [];
+  const hasProblems = problems.length > 0;
+  const hasBankProblem = problems.some(
+    (p) => p.code === 'BANK_ACCOUNT_CHANGED' || p.code === 'BANK_ACCOUNT_UNCONFIRMED'
+  );
+
+  const severity: Severity = invoice.headline === 'Could not finish checking'
+    ? 'serious'
+    : problems.some((p) => p.severity === 'serious')
+      ? 'serious'
+      : hasProblems
+        ? 'check'
+        : 'ok';
+
+  const needsOwnerForBank =
+    hasBankProblem && !invoice.bankChangeConfirmed && requireOwnerForBankChange && !isOwner;
+  const canConfirmBank =
+    canWrite && hasBankProblem && !invoice.bankChangeConfirmed && !isUploader && (!requireOwnerForBankChange || isOwner);
+  const cannotSelfApprove = isUploader;
 
   const messageBoxStyle =
-    invoice.severity === 'serious'
+    severity === 'serious'
       ? 'bg-status-serious-bg border-status-serious text-status-serious'
-      : invoice.severity === 'check'
+      : severity === 'check'
         ? 'bg-status-check-bg border-status-check text-status-check'
         : 'bg-status-ok-bg border-status-ok text-status-ok';
 
   const actualValueStyle =
-    invoice.severity === 'serious'
+    severity === 'serious'
       ? 'text-status-serious'
-      : invoice.severity === 'check'
+      : severity === 'check'
         ? 'text-status-check'
         : 'text-status-ok';
 
-  const handleBankAction = async (mode: 'save' | 'confirm') => {
+  const handleBankConfirm = async () => {
     const clean = bankNote.trim();
-    if (mode === 'confirm' && clean.length < 5) {
-      setBankError('Please add a short note confirming how you verified this (e.g. called known number).');
+    if (clean.length < 5) {
+      setBankError('Enter a short note explaining how you verified the bank account.');
       return;
     }
     setBankBusy(true);
     setBankError(null);
     try {
-      if (mode === 'confirm') {
-        await onConfirmBankChange(clean);
-      } else {
-        await onSaveSupplierBank(clean || 'Saved from verified invoice');
-      }
+      await onConfirmBankChange(clean);
       setConfirmingBank(false);
       setBankNote('');
-    } catch {
-      setBankError('Could not save bank details. Please try again.');
+    } catch (err) {
+      setBankError(err instanceof Error ? err.message : 'Could not save bank confirmation.');
     } finally {
       setBankBusy(false);
+    }
+  };
+
+  const handleApproveClick = async () => {
+    if (hasProblems && !showApproveReason) {
+      setShowApproveReason(true);
+      setActionError(null);
+      return;
+    }
+    if (hasProblems && approveReason.trim().length < 5) {
+      setActionError('Please enter a short reason to approve an invoice that has problems.');
+      return;
+    }
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await onApprove(hasProblems ? approveReason.trim() : undefined);
+      setShowApproveReason(false);
+      setApproveReason('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not approve invoice.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleArchiveClick = async () => {
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await onArchive();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not archive invoice.');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -99,22 +155,21 @@ export function InvoiceResultScreen({
           {/* Supplier & Total — money scales safely even at ₹99,99,99,999 */}
           <div className="flex flex-col gap-xs min-w-0">
             <h1 className="font-headline text-title-lg text-on-background break-words">
-              {invoice.supplierName}
+              {invoice.supplierName || 'Missing supplier name'}
             </h1>
             <p className="font-display text-[clamp(1.625rem,5vw,2.5rem)] leading-tight text-on-background tabular-nums break-words">
-              Total: {formatMoney(invoice.totalAmount, invoice.currencySymbol)}
+              Total: {formatPaise(invoice.totalPaise, invoice.currencySymbol)}
             </p>
-            {invoice.status !== 'pending' && (
-              <p className="font-label text-label-sm text-on-surface-variant pt-xs">
-                Status: {invoice.status === 'approved' ? 'Approved' : 'Sent back'}
-              </p>
-            )}
+            <p className="font-label text-label-sm text-on-surface-variant pt-xs">
+              Status: {STATUS_LABELS[invoice.status]}
+              {invoice.decisionReason ? ` · Reason: ${invoice.decisionReason}` : ''}
+            </p>
           </div>
 
           {/* Large Clear Message Card */}
           <div className={`border rounded-lg p-md sm:p-lg flex flex-col gap-sm card-pop overflow-hidden ${messageBoxStyle}`}>
             <div>
-              <StatusBadge severity={invoice.severity} theme={theme} surfaceBg />
+              <StatusBadge severity={severity} theme={theme} surfaceBg />
             </div>
             <h2 className="font-headline text-headline-lg-mobile md:text-headline-lg text-balance break-words">
               {invoice.headline}
@@ -126,30 +181,65 @@ export function InvoiceResultScreen({
             )}
           </div>
 
+          {/* ALL Problems sorted by importance (one never hides another) */}
+          {problems.length > 0 && (
+            <div className="bg-surface border border-outline rounded-lg px-md sm:px-lg py-sm flex flex-col card-pop overflow-hidden">
+              <h3 className="font-title text-label-lg text-on-surface py-sm border-b border-outline-subtle">
+                Problems found ({problems.length})
+              </h3>
+              {problems.map((prob, idx) => {
+                const isLast = idx === problems.length - 1;
+                const tone = prob.severity === 'serious' ? 'text-status-serious' : 'text-status-check';
+                return (
+                  <div
+                    key={`${prob.code}-${idx}`}
+                    className={`flex items-start justify-between gap-md py-sm ${
+                      isLast ? '' : 'border-b border-outline-subtle'
+                    }`}
+                  >
+                    <div className="flex flex-col gap-xs min-w-0">
+                      <span className={`font-body text-body-md font-semibold break-words ${tone}`}>
+                        {prob.title}
+                      </span>
+                      <span className="font-body text-label-sm text-on-surface-variant break-words">
+                        {prob.detail}
+                      </span>
+                    </div>
+                    <span className={`font-label text-label-sm shrink-0 ${tone}`}>
+                      {prob.severity === 'serious' ? 'Serious' : 'Check'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Simple Comparison Card — overflow-safe at ₹99,99,99,999 */}
-          <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-md card-pop overflow-hidden">
-            <h3 className="font-title text-title-md text-on-surface break-words">
-              {invoice.comparisonTitle}
-            </h3>
-            <div className="border-t border-outline-subtle pt-md grid grid-cols-1 sm:grid-cols-2 gap-md">
-              <div className="flex flex-col gap-xs min-w-0">
-                <span className="font-body text-body-md text-on-surface-variant">
-                  {invoice.expectedLabel}
-                </span>
-                <span className="font-headline text-[clamp(1.25rem,4vw,1.5rem)] leading-snug text-on-surface tabular-nums break-words">
-                  {invoice.expectedValue}
-                </span>
-              </div>
-              <div className="flex flex-col gap-xs min-w-0">
-                <span className="font-body text-body-md text-on-surface-variant">
-                  {invoice.actualLabel}
-                </span>
-                <span className={`font-headline text-[clamp(1.25rem,4vw,1.5rem)] leading-snug tabular-nums break-words ${actualValueStyle}`}>
-                  {invoice.actualValue}
-                </span>
+          {(invoice.expectedValue || invoice.actualValue) && (
+            <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-md card-pop overflow-hidden">
+              <h3 className="font-title text-title-md text-on-surface break-words">
+                {invoice.comparisonTitle || 'Invoice total breakdown'}
+              </h3>
+              <div className="border-t border-outline-subtle pt-md grid grid-cols-1 sm:grid-cols-2 gap-md">
+                <div className="flex flex-col gap-xs min-w-0">
+                  <span className="font-body text-body-md text-on-surface-variant">
+                    {invoice.expectedLabel}
+                  </span>
+                  <span className="font-headline text-[clamp(1.25rem,4vw,1.5rem)] leading-snug text-on-surface tabular-nums break-words">
+                    {invoice.expectedValue}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-xs min-w-0">
+                  <span className="font-body text-body-md text-on-surface-variant">
+                    {invoice.actualLabel}
+                  </span>
+                  <span className={`font-headline text-[clamp(1.25rem,4vw,1.5rem)] leading-snug tabular-nums break-words ${actualValueStyle}`}>
+                    {invoice.actualValue}
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Checked items */}
           <div className="bg-surface border border-outline rounded-lg px-md sm:px-lg py-sm flex flex-col card-pop overflow-hidden">
@@ -211,7 +301,7 @@ export function InvoiceResultScreen({
                 <h3 className="font-title text-label-lg text-on-surface">
                   Not checked
                 </h3>
-                {canWrite && !invoice.linkedOrderId && (
+                {canWrite && !isDecided && !isChecking && !invoice.linkedOrderId && (
                   <button
                     type="button"
                     onClick={onOpenAddOrder}
@@ -239,80 +329,74 @@ export function InvoiceResultScreen({
             </div>
           )}
 
-          {/* Bank confirmation / save bank details box */}
-          {(canConfirmBankChange || canSaveNewBank) && (
+          {/* Two-person bank confirmation box */}
+          {hasBankProblem && !invoice.bankChangeConfirmed && (
             <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-md">
-              {!confirmingBank ? (
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
-                  <div className="flex flex-col gap-xs min-w-0">
-                    <span className="font-title text-body-md font-bold text-on-surface">
-                      {canConfirmBankChange
-                        ? 'Did you verify the new bank account?'
-                        : `Save bank account •••• ${invoice.bankAccountLast4}?`}
-                    </span>
-                    <span className="font-body text-label-sm text-on-surface-variant">
-                      {canConfirmBankChange
-                        ? 'Call the supplier using a known phone number before confirming.'
-                        : 'Saving this lets BillCheck alert you if it changes on a future bill.'}
-                    </span>
+              {canConfirmBank ? (
+                !confirmingBank ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">
+                    <div className="flex flex-col gap-xs min-w-0">
+                      <span className="font-title text-body-md font-bold text-on-surface">
+                        Confirm bank account •••• {invoice.bankAccountLast4}
+                      </span>
+                      <span className="font-body text-label-sm text-on-surface-variant">
+                        Call the supplier using a previously verified number before confirming.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingBank(true)}
+                      className="self-start sm:self-auto inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-sm hover:bg-surface-container whitespace-nowrap shrink-0"
+                    >
+                      Confirm bank account
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingBank(true)}
-                    className="self-start sm:self-auto inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-sm hover:bg-surface-container whitespace-nowrap shrink-0"
-                  >
-                    {canConfirmBankChange ? 'Confirm bank change' : 'Save bank details'}
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex flex-col gap-sm">
+                    <label htmlFor="bank-note" className="font-label text-label-sm text-on-surface">
+                      How did you verify this bank account?
+                    </label>
+                    <input
+                      id="bank-note"
+                      type="text"
+                      value={bankNote}
+                      onChange={(e) => setBankNote(e.target.value)}
+                      placeholder="Short note describing how you verified it"
+                      className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
+                    />
+                    {bankError && (
+                      <p role="alert" className="text-label-sm text-status-serious">
+                        {bankError}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-sm pt-xs">
+                      <button
+                        type="button"
+                        disabled={bankBusy}
+                        onClick={() => void handleBankConfirm()}
+                        className="inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-primary text-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-60"
+                      >
+                        {bankBusy ? 'Saving...' : 'Save confirmation'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmingBank(false);
+                          setBankError(null);
+                        }}
+                        className="inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-sm hover:bg-surface-container"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )
               ) : (
-                <div className="flex flex-col gap-sm">
-                  <label htmlFor="bank-note" className="font-label text-label-sm text-on-surface">
-                    {canConfirmBankChange
-                      ? 'How did you verify this bank change?'
-                      : 'Verification note (optional)'}
-                  </label>
-                  <input
-                    id="bank-note"
-                    type="text"
-                    value={bankNote}
-                    onChange={(e) => setBankNote(e.target.value)}
-                    placeholder={
-                      canConfirmBankChange
-                        ? 'e.g. Called Ramesh on saved number at 2:15 PM'
-                        : 'e.g. Verified from cancelled cheque'
-                    }
-                    className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
-                  />
-                  {bankError && (
-                    <p role="alert" className="text-label-sm text-status-serious">
-                      {bankError}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-sm pt-xs">
-                    <button
-                      type="button"
-                      disabled={bankBusy}
-                      onClick={() => handleBankAction(canConfirmBankChange ? 'confirm' : 'save')}
-                      className="inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-primary text-on-primary font-label text-label-sm hover:opacity-90 disabled:opacity-60"
-                    >
-                      {bankBusy
-                        ? 'Saving...'
-                        : canConfirmBankChange
-                          ? 'Save confirmation'
-                          : 'Save bank details'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmingBank(false);
-                        setBankError(null);
-                      }}
-                      className="inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-sm hover:bg-surface-container"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
+                <p className="font-body text-label-sm text-status-serious">
+                  {isUploader
+                    ? 'A second team member must confirm this bank account before it can be saved.'
+                    : 'A company owner must confirm this bank account change before approval.'}
+                </p>
               )}
             </div>
           )}
@@ -331,20 +415,45 @@ export function InvoiceResultScreen({
             </button>
           </div>
 
-          {/* Action Buttons — normal width, cleanly in document flow at the end (never covering content) */}
-          {canWrite && invoice.status === 'pending' && (
+          {/* Reason input when approving despite problems */}
+          {canWrite && !isDecided && !isChecking && showApproveReason && (
+            <div className="bg-surface border border-outline rounded-lg p-md flex flex-col gap-sm">
+              <label htmlFor="approve-reason" className="font-label text-label-sm text-on-surface">
+                Reason for approving despite flagged problems
+              </label>
+              <input
+                id="approve-reason"
+                type="text"
+                value={approveReason}
+                onChange={(e) => setApproveReason(e.target.value)}
+                placeholder="Write a short reason for the audit record"
+                className="w-full min-h-[44px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
+              />
+            </div>
+          )}
+
+          {actionError && (
+            <p role="alert" className="font-body text-label-sm text-status-serious">
+              {actionError}
+            </p>
+          )}
+
+          {/* Action Buttons — normal width, cleanly in document flow at the end */}
+          {canWrite && !isDecided && !isChecking && (
             <div className="flex flex-wrap items-center gap-md pt-xs">
-              {invoice.severity === 'ok' ? (
+              {!hasProblems ? (
                 <>
                   <button
                     type="button"
-                    onClick={onApprove}
-                    className="inline-flex items-center justify-center min-h-[48px] px-xl py-sm rounded-full bg-primary text-on-primary font-label text-label-lg transition-opacity duration-120 ease-out hover:opacity-90 btn-pop"
+                    disabled={actionBusy || cannotSelfApprove}
+                    onClick={() => void handleApproveClick()}
+                    className="inline-flex items-center justify-center min-h-[48px] px-xl py-sm rounded-full bg-primary text-on-primary font-label text-label-lg transition-opacity duration-120 ease-out hover:opacity-90 disabled:opacity-50 btn-pop"
                   >
                     Approve invoice
                   </button>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={onSendBack}
                     className="inline-flex items-center justify-center min-h-[48px] px-xl py-sm rounded-full bg-surface text-on-surface border border-outline font-label text-label-lg transition-colors duration-120 ease-out hover:bg-surface-container"
                   >
@@ -355,6 +464,7 @@ export function InvoiceResultScreen({
                 <>
                   <button
                     type="button"
+                    disabled={actionBusy}
                     onClick={onSendBack}
                     className="inline-flex items-center justify-center min-h-[48px] px-xl py-sm rounded-full bg-primary text-on-primary font-label text-label-lg transition-opacity duration-120 ease-out hover:opacity-90 btn-pop"
                   >
@@ -362,24 +472,34 @@ export function InvoiceResultScreen({
                   </button>
                   <button
                     type="button"
-                    disabled={needsOwnerForBank}
-                    onClick={onApprove}
-                    title={
-                      needsOwnerForBank
-                        ? 'Only a company owner can approve an unconfirmed bank change.'
-                        : undefined
-                    }
+                    disabled={actionBusy || needsOwnerForBank || cannotSelfApprove}
+                    onClick={() => void handleApproveClick()}
                     className="inline-flex items-center justify-center min-h-[48px] px-xl py-sm rounded-full bg-surface text-on-surface border border-outline font-label text-label-lg transition-colors duration-120 ease-out hover:bg-surface-container disabled:opacity-50"
                   >
-                    Approve anyway
+                    {showApproveReason ? 'Confirm approval' : 'Approve anyway'}
                   </button>
                 </>
               )}
-              {needsOwnerForBank && (
-                <p className="w-full font-body text-label-sm text-status-serious">
-                  An owner must confirm this bank account change before anyone can approve it.
+
+              {cannotSelfApprove && (
+                <p className="w-full font-body text-label-sm text-on-surface-variant">
+                  You uploaded this invoice, so a second team member must approve it.
                 </p>
               )}
+            </div>
+          )}
+
+          {/* Owner-only Archive (no invoice deletion) */}
+          {isOwner && (
+            <div className="pt-xs">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleArchiveClick()}
+                className="font-label text-label-sm text-on-surface-variant underline underline-offset-4 hover:text-on-surface disabled:opacity-50"
+              >
+                Archive invoice
+              </button>
             </div>
           )}
         </section>
@@ -401,7 +521,7 @@ export function InvoiceResultScreen({
           >
             <div className="flex items-center justify-between gap-md">
               <span className="font-title text-title-md text-on-surface truncate">
-                {invoice.supplierName}
+                {invoice.supplierName || 'Invoice'}
               </span>
               <button
                 type="button"

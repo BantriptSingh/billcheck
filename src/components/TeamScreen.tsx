@@ -72,7 +72,7 @@ export function TeamScreen({
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="teammate@example.com"
+                placeholder="Google email address"
                 className="w-full min-h-[48px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background"
               />
             </div>

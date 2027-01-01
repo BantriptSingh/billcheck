@@ -1,0 +1,24 @@
+{
+  "note": "Reference fixture only. Never imported by the application or bundled into dist/.",
+  "supplierName": "Sample Steel Traders Pvt Ltd",
+  "supplierGstin": "27AABCU9603R1ZN",
+  "invoiceNumber": "INV-001",
+  "invoiceDate": "2026-04-15",
+  "currencySymbol": "₹",
+  "placeOfSupplyStateCode": "27",
+  "lineItems": [
+    {
+      "description": "MS Steel Bracket",
+      "qty": "100",
+      "unitPricePaise": 160000,
+      "amountPaise": 16000000,
+      "gstRate": 18
+    }
+  ],
+  "subtotalPaise": 16000000,
+  "cgstPaise": 1440000,
+  "sgstPaise": 1440000,
+  "igstPaise": 0,
+  "taxRate": 18,
+  "totalPaise": 18880000
+}

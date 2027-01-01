@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import type { InvoiceRecord, MemberRole, ThemeMode } from '../types/invoice';
-import { formatMoney } from '../lib/verification';
+import type { InvoiceRecord, MemberRole, Severity, ThemeMode } from '../types/invoice';
+import { formatPaise } from '../lib/verification';
 import { StatusBadge } from './StatusBadge';
 
 interface InvoicesScreenProps {
   totalInvoiceCount: number;
-  pendingInvoices: InvoiceRecord[];
+  openInvoices: InvoiceRecord[];
   approvedInvoices: InvoiceRecord[];
   sentBackInvoices: InvoiceRecord[];
   userRole: MemberRole;
@@ -14,9 +14,17 @@ interface InvoicesScreenProps {
   onOpenAdd: () => void;
 }
 
+function getInvoiceSeverity(inv: InvoiceRecord): Severity {
+  if (inv.status === 'checking') return 'check';
+  if (inv.headline === 'Could not finish checking') return 'serious';
+  if (inv.problems?.some((p) => p.severity === 'serious')) return 'serious';
+  if (inv.problems && inv.problems.length > 0) return 'check';
+  return 'ok';
+}
+
 export function InvoicesScreen({
   totalInvoiceCount,
-  pendingInvoices,
+  openInvoices,
   approvedInvoices,
   sentBackInvoices,
   userRole,
@@ -38,7 +46,7 @@ export function InvoicesScreen({
             receipt_long
           </span>
           <h1 className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface text-balance">
-            {isGenZ ? 'No invoices yet' : 'No invoices yet'}
+            No invoices yet
           </h1>
           <p className="font-body text-body-md md:text-body-lg text-on-surface-variant">
             BillCheck checks GST, math, duplicates, and bank details — even if you do not have purchase orders saved.
@@ -67,8 +75,8 @@ export function InvoicesScreen({
     );
   }
 
-  // All Done state (invoices exist, 0 pending)
-  if (pendingInvoices.length === 0) {
+  // All Done state (invoices exist, 0 open)
+  if (openInvoices.length === 0) {
     return (
       <main className="flex-1 px-lg md:px-2xl pt-xl md:pt-2xl pb-2xl max-w-[42rem] w-full flex flex-col justify-center gap-lg">
         <section className="bg-surface border border-outline rounded-lg p-xl md:p-2xl flex flex-col items-start gap-md card-pop">
@@ -122,7 +130,7 @@ export function InvoicesScreen({
     );
   }
 
-  const count = pendingInvoices.length;
+  const count = openInvoices.length;
   const headingText = isGenZ
     ? count === 1
       ? '1 bill needs a check'
@@ -154,29 +162,39 @@ export function InvoicesScreen({
 
       {/* Invoice Cards List */}
       <section className="flex flex-col gap-md" aria-label="Invoices needing attention">
-        {pendingInvoices.map((inv) => (
-          <button
-            key={inv.id}
-            type="button"
-            onClick={() => onSelectInvoice(inv)}
-            className="w-full text-left bg-surface text-on-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md transition-colors duration-120 ease-out hover:bg-surface-container card-pop overflow-hidden"
-          >
-            <div className="flex flex-col gap-xs min-w-0 flex-1">
-              <h2 className="font-title text-title-md text-on-surface break-words">
-                {inv.supplierName}
-              </h2>
-              <p className="font-body text-body-md text-on-surface-variant break-words">
-                {inv.shortSummary}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-sm sm:gap-lg shrink-0 min-w-0 max-w-full">
-              <StatusBadge severity={inv.severity} theme={theme} />
-              <span className="font-headline text-[clamp(1.125rem,4vw,1.5rem)] leading-tight text-on-surface tabular-nums text-right max-w-full break-words">
-                {formatMoney(inv.totalAmount, inv.currencySymbol)}
-              </span>
-            </div>
-          </button>
-        ))}
+        {openInvoices.map((inv) => {
+          const sev = getInvoiceSeverity(inv);
+          const badgeOverride =
+            inv.status === 'checking'
+              ? 'Checking'
+              : inv.status === 'waiting_approval' && sev === 'ok'
+                ? 'Ready'
+                : undefined;
+
+          return (
+            <button
+              key={inv.id}
+              type="button"
+              onClick={() => onSelectInvoice(inv)}
+              className="w-full text-left bg-surface text-on-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md transition-colors duration-120 ease-out hover:bg-surface-container card-pop overflow-hidden"
+            >
+              <div className="flex flex-col gap-xs min-w-0 flex-1">
+                <h2 className="font-title text-title-md text-on-surface break-words">
+                  {inv.supplierName || 'Missing supplier name'}
+                </h2>
+                <p className="font-body text-body-md text-on-surface-variant break-words">
+                  {inv.shortSummary || inv.headline}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-between sm:justify-end gap-sm sm:gap-lg shrink-0 min-w-0 max-w-full">
+                <StatusBadge severity={sev} theme={theme} labelOverride={badgeOverride} />
+                <span className="font-headline text-[clamp(1.125rem,4vw,1.5rem)] leading-tight text-on-surface tabular-nums text-right max-w-full break-words">
+                  {formatPaise(inv.totalPaise, inv.currencySymbol)}
+                </span>
+              </div>
+            </button>
+          );
+        })}
       </section>
 
       {sentBackInvoices.length > 0 && (
@@ -251,14 +269,14 @@ function CollapsibleHistory({
             >
               <div className="flex flex-col gap-xs min-w-0">
                 <span className="font-title text-body-md font-semibold text-on-surface break-words">
-                  {inv.supplierName}
+                  {inv.supplierName || 'Missing supplier name'}
                 </span>
                 <span className="text-label-sm text-on-surface-variant">
                   {inv.invoiceNumber || inv.invoiceDate || statusText} · {statusText}
                 </span>
               </div>
               <span className="font-headline text-title-md text-on-surface tabular-nums max-w-full break-words shrink-0">
-                {formatMoney(inv.totalAmount, inv.currencySymbol)}
+                {formatPaise(inv.totalPaise, inv.currencySymbol)}
               </span>
             </button>
           ))}

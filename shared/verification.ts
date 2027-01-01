@@ -1,0 +1,1070 @@
+import Decimal from 'decimal.js';
+
+export type Severity = 'ok' | 'check' | 'serious';
+
+export type InvoiceStatusV2 =
+  | 'checking'
+  | 'needs_check'
+  | 'waiting_approval'
+  | 'approved'
+  | 'sent_back';
+
+export type MemberRole = 'owner' | 'reviewer' | 'viewer';
+export type SourceType = 'camera' | 'photo' | 'pdf';
+
+export interface CompanySettingsV2 {
+  roundingTolerancePaise: number;
+  priceTolerancePct: number;
+  highValueThresholdPaise: number;
+  requireOwnerForBankChange: boolean;
+  defaultGstRate: number;
+  allowedGstRates: number[];
+  dailyAiLimitPerUser: number;
+  dailyAiLimitPerCompany: number;
+}
+
+/**
+ * Official India GST rates confirmed from PIB / 56th GST Council release (effective Sept 22, 2025):
+ * Core slabs: 0%, 5%, 18%, 40% (12% and 28% were removed for general goods/services).
+ * Special rates: 0.25% (rough precious stones), 3% (gold, silver, jewellery).
+ * Source: https://www.pib.gov.in/ / https://cbic-gst.gov.in/
+ */
+export const OFFICIAL_GST_RATES_INDIA: number[] = [0, 0.25, 3, 5, 18, 40];
+
+export const DEFAULT_COMPANY_SETTINGS: CompanySettingsV2 = {
+  roundingTolerancePaise: 200, // ₹2
+  priceTolerancePct: 0,
+  highValueThresholdPaise: 5000000, // ₹50,000
+  requireOwnerForBankChange: true,
+  defaultGstRate: 18,
+  allowedGstRates: [...OFFICIAL_GST_RATES_INDIA],
+  dailyAiLimitPerUser: 50,
+  dailyAiLimitPerCompany: 200,
+};
+
+export interface InvoiceLineItemV2 {
+  description: string;
+  qty: string; // Decimal string
+  unitPricePaise: number;
+  amountPaise: number;
+  gstRate: number;
+}
+
+export interface OrderItemV2 {
+  itemId: string;
+  description: string;
+  orderedQty: string; // Decimal string
+  unitPricePaise: number;
+  gstRate: number;
+  billedQty: string; // Cumulative billed decimal string
+}
+
+export interface OrderV2 {
+  id: string;
+  companyId: string;
+  poNumber: string;
+  supplierId: string;
+  supplierName: string;
+  supplierGstin: string;
+  items: OrderItemV2[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeliveryItemV2 {
+  itemId: string;
+  deliveredQty: string; // Decimal string
+}
+
+export interface OrderDeliveryV2 {
+  id: string;
+  companyId: string;
+  orderId: string;
+  receivedDate: string; // YYYY-MM-DD
+  items: DeliveryItemV2[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SupplierV2 {
+  id: string;
+  companyId: string;
+  name: string;
+  normalizedName: string;
+  gstin: string;
+  bankName: string;
+  bankAccountLast4: string;
+  bankAccountHmac: string;
+  bankIfsc: string;
+  bankConfirmedBy: string;
+  bankConfirmedBySecond: string;
+  bankConfirmedNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CheckItemV2 {
+  id: string;
+  label: string;
+  status: Severity;
+  statusText: string;
+  detail: string;
+}
+
+export interface NotCheckedItemV2 {
+  id: string;
+  label: string;
+  reason: string;
+}
+
+export interface VerificationProblem {
+  code:
+    | 'PROMPT_INJECTION_DETECTED'
+    | 'MISSING_REQUIRED_FIELDS'
+    | 'INVALID_GSTIN'
+    | 'GSTIN_MISMATCH'
+    | 'DUPLICATE_INVOICE'
+    | 'BANK_ACCOUNT_CHANGED'
+    | 'BANK_ACCOUNT_UNCONFIRMED'
+    | 'TOTAL_MATH_MISMATCH'
+    | 'SUBTOTAL_MISMATCH'
+    | 'LINE_ITEM_MATH_ERROR'
+    | 'GST_RATE_DISALLOWED'
+    | 'GST_AMOUNT_MISMATCH'
+    | 'GST_RATE_ORDER_MISMATCH'
+    | 'TAX_TYPE_MISMATCH'
+    | 'ITEM_NOT_ON_ORDER'
+    | 'PRICE_OVERCHARGE'
+    | 'QTY_EXCEEDS_RECEIVED'
+    | 'QTY_EXCEEDS_ORDERED'
+    | 'HIGH_VALUE_REVIEW';
+  severity: Exclude<Severity, 'ok'>;
+  title: string;
+  detail: string;
+  extraPaise: number;
+}
+
+export interface CheckingStepRecord {
+  id: string;
+  label: string;
+  state: 'waiting' | 'running' | 'done' | 'failed';
+  status?: Severity;
+  statusText?: string;
+  finishedAt?: string;
+}
+
+export interface InvoiceV2 {
+  id: string;
+  companyId: string;
+  uploadedBy: string;
+  sourceType: SourceType;
+  storagePath: string;
+  supplierId: string;
+  supplierName: string;
+  normalizedSupplier: string;
+  supplierGstin: string;
+  invoiceNumber: string;
+  normalizedInvoiceNumber: string;
+  financialYear: string;
+  poNumber: string;
+  invoiceDate: string; // YYYY-MM-DD
+  currencySymbol: string;
+  placeOfSupplyStateCode: string;
+  lineItems: InvoiceLineItemV2[];
+  subtotalPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  taxPaise: number;
+  taxRate: number;
+  totalPaise: number;
+  extraPaise: number;
+  bankName: string;
+  bankAccountLast4: string;
+  bankAccountHmac: string;
+  bankIfsc: string;
+  bankChangeConfirmed: boolean;
+  status: InvoiceStatusV2;
+  archived: boolean;
+  problems: VerificationProblem[];
+  checkedItems: CheckItemV2[];
+  notCheckedItems: NotCheckedItemV2[];
+  checkingSteps: CheckingStepRecord[];
+  headline: string;
+  headlineNote: string;
+  shortSummary: string;
+  comparisonTitle: string;
+  expectedLabel: string;
+  expectedValue: string;
+  actualLabel: string;
+  actualValue: string;
+  linkedOrderId: string;
+  emailDraft: string;
+  promptInjectionDetected: boolean;
+  decisionBy: string;
+  decisionReason: string;
+  uniqueApprovalKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExtractedInvoiceV2 {
+  readable: boolean;
+  unreadableReason?: string;
+  supplierName: string;
+  supplierGstin: string;
+  invoiceNumber: string;
+  poNumber: string;
+  invoiceDate: string; // YYYY-MM-DD or raw
+  currencySymbol: string;
+  placeOfSupplyStateCode: string;
+  lineItems: InvoiceLineItemV2[];
+  subtotalPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  taxPaise: number;
+  taxRate: number;
+  totalPaise: number;
+  bankName: string;
+  bankAccountNumber: string;
+  bankIfsc: string;
+  suspiciousInstructions: string[];
+}
+
+export interface MatchedItemAllocation {
+  itemId: string;
+  qty: string;
+}
+
+export interface VerificationResultV2 {
+  status: 'needs_check' | 'waiting_approval';
+  severity: Severity;
+  extraPaise: number;
+  problems: VerificationProblem[];
+  checkedItems: CheckItemV2[];
+  notCheckedItems: NotCheckedItemV2[];
+  headline: string;
+  headlineNote: string;
+  shortSummary: string;
+  comparisonTitle: string;
+  expectedLabel: string;
+  expectedValue: string;
+  actualLabel: string;
+  actualValue: string;
+  linkedOrderId: string;
+  matchedSupplierId: string;
+  matchedAllocations: MatchedItemAllocation[];
+  promptInjectionDetected: boolean;
+  emailDraft: string;
+}
+
+const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+export function rupeesToPaise(input: string | number): number {
+  const cleaned = typeof input === 'number' ? String(input) : String(input || '0').replace(/[^0-9.-]/g, '');
+  if (!cleaned || !Number.isFinite(Number(cleaned))) return 0;
+  return new Decimal(cleaned).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+}
+
+export function paiseToRupeesString(paise: number): string {
+  const d = new Decimal(Math.round(Number.isFinite(paise) ? paise : 0)).div(100);
+  return d.toFixed(d.isInteger() ? 0 : 2);
+}
+
+export function formatPaise(paise: number, symbol = '₹'): string {
+  const absPaise = Math.abs(Math.round(Number.isFinite(paise) ? paise : 0));
+  const isWhole = absPaise % 100 === 0;
+  const rupees = new Decimal(absPaise).div(100).toNumber();
+  const formatted = rupees.toLocaleString('en-IN', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: isWhole ? 0 : 2,
+  });
+  return `${symbol}${formatted}`;
+}
+
+export function normalizeDateIso(raw: string): string {
+  const clean = (raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmy = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(clean);
+  if (dmy) {
+    const [, dd, mm, yyyy] = dmy;
+    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
+  const parsed = new Date(clean);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+export function getFinancialYear(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  const d = match ? new Date(`${match[1]}-${match[2]}-${match[3]}T00:00:00Z`) : new Date();
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1; // 1..12
+  const startYear = month >= 4 ? year : year - 1;
+  const endShort = String((startYear + 1) % 100).padStart(2, '0');
+  return `FY${startYear}-${endShort}`;
+}
+
+export function normalizeSupplierName(raw: string): string {
+  let s = (raw || '').toLowerCase();
+  s = s.replace(/\bm\/s\.?\b/g, ' ');
+  s = s.replace(/\bmessrs\.?\b/g, ' ');
+  s = s.replace(/[^a-z0-9\s]+/g, ' ');
+  s = s.replace(/\b(private|pvt|limited|ltd|llp|incorporated|inc|company|co)\b/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+export function normalizeInvoiceNumber(raw: string): string {
+  return (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+export function normalizeItemName(raw: string): string {
+  return (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export interface GstinValidationResult {
+  present: boolean;
+  valid: boolean;
+  stateCode?: string;
+  reason?: string;
+}
+
+export function validateGstin(raw: string): GstinValidationResult {
+  const clean = (raw || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!clean) {
+    return { present: false, valid: false, reason: 'GST number not printed on invoice' };
+  }
+  if (!GSTIN_REGEX.test(clean)) {
+    return { present: true, valid: false, reason: 'GST number must be 15 valid characters' };
+  }
+  const stateNum = Number(clean.slice(0, 2));
+  const validState = (stateNum >= 1 && stateNum <= 38) || stateNum === 97 || stateNum === 99;
+  if (!validState) {
+    return { present: true, valid: false, reason: `Invalid GST state code "${clean.slice(0, 2)}"` };
+  }
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const code = GSTIN_CHARS.indexOf(clean[i]);
+    const factor = i % 2 === 0 ? 1 : 2;
+    const product = code * factor;
+    sum += Math.floor(product / 36) + (product % 36);
+  }
+  const checkCode = (36 - (sum % 36)) % 36;
+  const expected = GSTIN_CHARS[checkCode];
+  if (clean[14] !== expected) {
+    return {
+      present: true,
+      valid: false,
+      stateCode: clean.slice(0, 2),
+      reason: 'GST number check digit does not match',
+    };
+  }
+  return { present: true, valid: true, stateCode: clean.slice(0, 2) };
+}
+
+export function matchSupplier(
+  name: string,
+  gstin: string,
+  suppliers: SupplierV2[]
+): SupplierV2 | null {
+  const cleanGstin = (gstin || '').trim().toUpperCase();
+  if (cleanGstin) {
+    const byGstin = suppliers.find((s) => (s.gstin || '').trim().toUpperCase() === cleanGstin);
+    if (byGstin) return byGstin;
+  }
+  const norm = normalizeSupplierName(name);
+  if (norm) {
+    const byName = suppliers.find((s) => (s.normalizedName || normalizeSupplierName(s.name)) === norm);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function findDuplicateInvoices(
+  candidate: {
+    supplierName: string;
+    supplierGstin: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    totalPaise: number;
+    currentInvoiceId?: string;
+    roundingTolerancePaise?: number;
+  },
+  existingInvoices: InvoiceV2[]
+): InvoiceV2[] {
+  const normSup = normalizeSupplierName(candidate.supplierName);
+  const normInv = normalizeInvoiceNumber(candidate.invoiceNumber);
+  const cleanGstin = (candidate.supplierGstin || '').trim().toUpperCase();
+  const tol = Math.max(0, candidate.roundingTolerancePaise ?? 200);
+
+  return existingInvoices.filter((inv) => {
+    if (candidate.currentInvoiceId && inv.id === candidate.currentInvoiceId) return false;
+    if (inv.archived) return false;
+    // Corrected invoice is accepted after a previous copy was sent back
+    if (inv.status === 'sent_back') return false;
+
+    const invGstin = (inv.supplierGstin || '').trim().toUpperCase();
+    const invNormSup = inv.normalizedSupplier || normalizeSupplierName(inv.supplierName);
+    const sameSupplier =
+      (Boolean(cleanGstin) && Boolean(invGstin) && cleanGstin === invGstin) ||
+      (Boolean(normSup) && Boolean(invNormSup) && normSup === invNormSup);
+
+    if (!sameSupplier) return false;
+
+    const invNormNo = inv.normalizedInvoiceNumber || normalizeInvoiceNumber(inv.invoiceNumber);
+    const sameNumber = Boolean(normInv) && Boolean(invNormNo) && normInv === invNormNo;
+    const sameAmountDate =
+      candidate.totalPaise > 0 &&
+      Math.abs(inv.totalPaise - candidate.totalPaise) <= tol &&
+      Boolean(candidate.invoiceDate) &&
+      inv.invoiceDate === candidate.invoiceDate;
+
+    return sameNumber || sameAmountDate;
+  });
+}
+
+function findMatchingOrder(
+  extracted: ExtractedInvoiceV2,
+  orders: OrderV2[],
+  linkedOrderId?: string
+): OrderV2 | null {
+  if (linkedOrderId) {
+    const byId = orders.find((o) => o.id === linkedOrderId);
+    if (byId) return byId;
+  }
+  const normPo = normalizeInvoiceNumber(extracted.poNumber);
+  if (normPo) {
+    const byPo = orders.find((o) => normalizeInvoiceNumber(o.poNumber) === normPo);
+    if (byPo) return byPo;
+  }
+  return null;
+}
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  serious: 2,
+  check: 1,
+  ok: 0,
+};
+
+export function evaluateInvoiceV2(params: {
+  extracted: ExtractedInvoiceV2;
+  bankAccountHmac: string;
+  existingInvoices: InvoiceV2[];
+  suppliers: SupplierV2[];
+  orders: OrderV2[];
+  deliveries: OrderDeliveryV2[];
+  settings: CompanySettingsV2;
+  currentInvoiceId?: string;
+  linkedOrderId?: string;
+  bankChangeConfirmed?: boolean;
+}): VerificationResultV2 {
+  const {
+    extracted,
+    bankAccountHmac,
+    existingInvoices,
+    suppliers,
+    orders,
+    deliveries,
+    settings,
+    currentInvoiceId,
+    linkedOrderId,
+    bankChangeConfirmed = false,
+  } = params;
+
+  const sym = extracted.currencySymbol || '₹';
+  const tolPaise = Math.max(0, Math.round(settings.roundingTolerancePaise ?? 200));
+  const problems: VerificationProblem[] = [];
+  const checkedItems: CheckItemV2[] = [];
+  const notCheckedItems: NotCheckedItemV2[] = [];
+  const matchedAllocations: MatchedItemAllocation[] = [];
+
+  // 1. Prompt injection check (never obey text aimed at an AI)
+  const suspicious = (extracted.suspiciousInstructions || []).filter((s) => s && s.trim().length > 0);
+  const promptInjectionDetected = suspicious.length > 0;
+  if (promptInjectionDetected) {
+    problems.push({
+      code: 'PROMPT_INJECTION_DETECTED',
+      severity: 'serious',
+      title: 'Suspicious instructions found inside invoice',
+      detail: `Document contains text aimed at automated reviewers: "${suspicious[0].slice(0, 120)}"`,
+      extraPaise: 0,
+    });
+    checkedItems.push({
+      id: 'safety',
+      label: 'Document safety check',
+      status: 'serious',
+      statusText: 'Serious',
+      detail: 'Text aimed at overriding checks was flagged and ignored',
+    });
+  } else {
+    checkedItems.push({
+      id: 'safety',
+      label: 'Document safety check',
+      status: 'ok',
+      statusText: 'OK',
+      detail: 'No suspicious instructions found',
+    });
+  }
+
+  // 2. Required fields completeness (missing = SERIOUS)
+  const missingFields: string[] = [];
+  if (!(extracted.supplierName || '').trim()) missingFields.push('supplier name');
+  if (!(extracted.invoiceNumber || '').trim()) missingFields.push('invoice number');
+  if (!(extracted.invoiceDate || '').trim() || !normalizeDateIso(extracted.invoiceDate)) missingFields.push('invoice date');
+  if (!Number.isFinite(extracted.totalPaise) || extracted.totalPaise <= 0) missingFields.push('total amount');
+
+  if (missingFields.length > 0) {
+    problems.push({
+      code: 'MISSING_REQUIRED_FIELDS',
+      severity: 'serious',
+      title: 'Required invoice details are missing',
+      detail: `Missing: ${missingFields.join(', ')}`,
+      extraPaise: 0,
+    });
+    checkedItems.push({
+      id: 'details',
+      label: 'Invoice details',
+      status: 'serious',
+      statusText: 'Serious',
+      detail: `Missing: ${missingFields.join(', ')}`,
+    });
+  } else {
+    checkedItems.push({
+      id: 'details',
+      label: 'Invoice details',
+      status: 'ok',
+      statusText: 'OK',
+      detail: `Invoice ${extracted.invoiceNumber} dated ${normalizeDateIso(extracted.invoiceDate)}`,
+    });
+  }
+
+  // 3. Supplier match (GSTIN first, then normalized name) & GSTIN validation
+  const matchedSupplier = matchSupplier(extracted.supplierName, extracted.supplierGstin, suppliers);
+  const gstinCheck = validateGstin(extracted.supplierGstin);
+  if (gstinCheck.present) {
+    if (!gstinCheck.valid) {
+      problems.push({
+        code: 'INVALID_GSTIN',
+        severity: 'serious',
+        title: 'Invalid supplier GST number',
+        detail: `${extracted.supplierGstin}: ${gstinCheck.reason}`,
+        extraPaise: 0,
+      });
+      checkedItems.push({
+        id: 'gstin',
+        label: 'GST number',
+        status: 'serious',
+        statusText: 'Serious',
+        detail: gstinCheck.reason || 'Invalid GSTIN',
+      });
+    } else if (
+      matchedSupplier?.gstin &&
+      matchedSupplier.gstin.trim().toUpperCase() !== extracted.supplierGstin.trim().toUpperCase()
+    ) {
+      problems.push({
+        code: 'GSTIN_MISMATCH',
+        severity: 'serious',
+        title: 'Supplier GST number changed',
+        detail: `Saved ${matchedSupplier.gstin}, invoice shows ${extracted.supplierGstin}`,
+        extraPaise: 0,
+      });
+      checkedItems.push({
+        id: 'gstin',
+        label: 'GST number',
+        status: 'serious',
+        statusText: 'Serious',
+        detail: `Saved ${matchedSupplier.gstin}, invoice shows ${extracted.supplierGstin}`,
+      });
+    } else {
+      checkedItems.push({
+        id: 'gstin',
+        label: 'GST number',
+        status: 'ok',
+        statusText: 'OK',
+        detail: `${extracted.supplierGstin} (valid format & check digit)`,
+      });
+    }
+  } else {
+    notCheckedItems.push({
+      id: 'gstin',
+      label: 'GST number',
+      reason: 'No GSTIN printed on the invoice',
+    });
+  }
+
+  // 4. Duplicate check (ignores sent_back and archived)
+  const duplicates = findDuplicateInvoices(
+    {
+      supplierName: extracted.supplierName,
+      supplierGstin: extracted.supplierGstin,
+      invoiceNumber: extracted.invoiceNumber,
+      invoiceDate: normalizeDateIso(extracted.invoiceDate),
+      totalPaise: extracted.totalPaise,
+      currentInvoiceId,
+      roundingTolerancePaise: tolPaise,
+    },
+    existingInvoices
+  );
+
+  if (duplicates.length > 0) {
+    const dup = duplicates[0];
+    problems.push({
+      code: 'DUPLICATE_INVOICE',
+      severity: 'serious',
+      title: 'Possible duplicate invoice',
+      detail: `Matches earlier invoice ${dup.invoiceNumber || dup.invoiceDate} (${formatPaise(dup.totalPaise, sym)})`,
+      extraPaise: Math.max(0, extracted.totalPaise),
+    });
+    checkedItems.push({
+      id: 'duplicate',
+      label: 'Duplicate check',
+      status: 'serious',
+      statusText: 'Serious',
+      detail: `Matches ${dup.invoiceNumber || dup.invoiceDate}`,
+    });
+  } else {
+    checkedItems.push({
+      id: 'duplicate',
+      label: 'Duplicate check',
+      status: 'ok',
+      statusText: 'OK',
+      detail: 'No matching active invoice found',
+    });
+  }
+
+  // 5. Bank account change check (matched by GSTIN or normalized name)
+  const hasBank = Boolean(bankAccountHmac || extracted.bankAccountNumber);
+  if (hasBank) {
+    if (matchedSupplier && matchedSupplier.bankAccountHmac) {
+      const changed =
+        matchedSupplier.bankAccountHmac !== bankAccountHmac ||
+        (Boolean(matchedSupplier.bankIfsc) &&
+          Boolean(extracted.bankIfsc) &&
+          matchedSupplier.bankIfsc.toUpperCase() !== extracted.bankIfsc.toUpperCase());
+
+      if (changed && !bankChangeConfirmed) {
+        problems.push({
+          code: 'BANK_ACCOUNT_CHANGED',
+          severity: 'serious',
+          title: 'Bank account changed',
+          detail: `Saved account ends in ${matchedSupplier.bankAccountLast4}; invoice account differs`,
+          extraPaise: 0,
+        });
+        checkedItems.push({
+          id: 'bank',
+          label: 'Bank details',
+          status: 'serious',
+          statusText: 'Serious',
+          detail: 'Differs from saved supplier bank account — two-person confirmation required',
+        });
+      } else {
+        checkedItems.push({
+          id: 'bank',
+          label: 'Bank details',
+          status: 'ok',
+          statusText: 'OK',
+          detail: bankChangeConfirmed
+            ? 'New bank account confirmed'
+            : `Matches saved account ending in ${matchedSupplier.bankAccountLast4}`,
+        });
+      }
+    } else if (!bankChangeConfirmed) {
+      problems.push({
+        code: 'BANK_ACCOUNT_UNCONFIRMED',
+        severity: 'check',
+        title: 'New bank account needs confirmation',
+        detail: 'First time seeing bank details for this supplier — confirm with a second person',
+        extraPaise: 0,
+      });
+      notCheckedItems.push({
+        id: 'bank',
+        label: 'Bank change check',
+        reason: 'No confirmed bank account saved for this supplier yet',
+      });
+    }
+  } else {
+    notCheckedItems.push({
+      id: 'bank',
+      label: 'Bank details',
+      reason: 'No bank account printed on this invoice',
+    });
+  }
+
+  // 6. Line items math, subtotal match, GST math, GST slab allowlist, CGST/SGST vs IGST check
+  let itemsSumPaise = 0;
+  let mathOk = true;
+
+  for (const li of extracted.lineItems) {
+    itemsSumPaise += Math.round(li.amountPaise || 0);
+    const qtyDec = new Decimal(li.qty || '0');
+    if (qtyDec.gt(0) && li.unitPricePaise > 0 && li.amountPaise > 0) {
+      const expectedLinePaise = qtyDec.times(li.unitPricePaise).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+      if (Math.abs(li.amountPaise - expectedLinePaise) > tolPaise) {
+        mathOk = false;
+        problems.push({
+          code: 'LINE_ITEM_MATH_ERROR',
+          severity: 'check',
+          title: 'Line item math does not match',
+          detail: `${li.description}: ${qtyDec.toString()} × ${formatPaise(li.unitPricePaise, sym)} = ${formatPaise(expectedLinePaise, sym)}, billed ${formatPaise(li.amountPaise, sym)}`,
+          extraPaise: Math.max(0, li.amountPaise - expectedLinePaise),
+        });
+      }
+    }
+  }
+
+  if (extracted.lineItems.length > 0 && extracted.subtotalPaise > 0) {
+    if (Math.abs(itemsSumPaise - extracted.subtotalPaise) > tolPaise) {
+      mathOk = false;
+      problems.push({
+        code: 'SUBTOTAL_MISMATCH',
+        severity: 'serious',
+        title: 'Line items do not add up to subtotal',
+        detail: `Items total ${formatPaise(itemsSumPaise, sym)}, invoice subtotal says ${formatPaise(extracted.subtotalPaise, sym)}`,
+        extraPaise: Math.max(0, extracted.subtotalPaise - itemsSumPaise),
+      });
+    }
+  }
+
+  const taxComponentsSum = (extracted.cgstPaise || 0) + (extracted.sgstPaise || 0) + (extracted.igstPaise || 0);
+  const effectiveTaxPaise = extracted.taxPaise > 0 ? extracted.taxPaise : taxComponentsSum;
+  if (taxComponentsSum > 0 && extracted.taxPaise > 0 && Math.abs(taxComponentsSum - extracted.taxPaise) > tolPaise) {
+    mathOk = false;
+    problems.push({
+      code: 'TOTAL_MATH_MISMATCH',
+      severity: 'serious',
+      title: 'Tax components do not match total tax',
+      detail: `CGST + SGST + IGST is ${formatPaise(taxComponentsSum, sym)}, total tax shows ${formatPaise(extracted.taxPaise, sym)}`,
+      extraPaise: Math.max(0, extracted.taxPaise - taxComponentsSum),
+    });
+  }
+
+  if (extracted.subtotalPaise > 0) {
+    const expectedGrand = extracted.subtotalPaise + effectiveTaxPaise;
+    if (Math.abs(extracted.totalPaise - expectedGrand) > tolPaise) {
+      mathOk = false;
+      problems.push({
+        code: 'TOTAL_MATH_MISMATCH',
+        severity: 'serious',
+        title: 'Subtotal + tax does not match total',
+        detail: `Expected ${formatPaise(expectedGrand, sym)}, invoice total says ${formatPaise(extracted.totalPaise, sym)}`,
+        extraPaise: Math.max(0, extracted.totalPaise - expectedGrand),
+      });
+    }
+  }
+
+  // Allowed GST rates check
+  const allowedRates = settings.allowedGstRates?.length ? settings.allowedGstRates : OFFICIAL_GST_RATES_INDIA;
+  if (extracted.taxRate > 0) {
+    const isAllowed = allowedRates.some((r) => Math.abs(r - extracted.taxRate) < 0.05);
+    if (!isAllowed) {
+      problems.push({
+        code: 'GST_RATE_DISALLOWED',
+        severity: 'check',
+        title: `GST rate ${extracted.taxRate}% is not in allowed slabs`,
+        detail: `Allowed rates in settings: ${allowedRates.join('%, ')}%`,
+        extraPaise: 0,
+      });
+    }
+    if (extracted.subtotalPaise > 0) {
+      const expectedTax = new Decimal(extracted.subtotalPaise)
+        .times(extracted.taxRate)
+        .div(100)
+        .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+        .toNumber();
+      if (Math.abs(effectiveTaxPaise - expectedTax) > tolPaise) {
+        mathOk = false;
+        problems.push({
+          code: 'GST_AMOUNT_MISMATCH',
+          severity: 'serious',
+          title: 'GST amount does not match tax rate',
+          detail: `${extracted.taxRate}% of ${formatPaise(extracted.subtotalPaise, sym)} is ${formatPaise(expectedTax, sym)}, billed ${formatPaise(effectiveTaxPaise, sym)}`,
+          extraPaise: Math.max(0, effectiveTaxPaise - expectedTax),
+        });
+      }
+    }
+  }
+
+  // Intra-state (CGST+SGST) vs Inter-state (IGST) check
+  const supplierState = gstinCheck.valid ? gstinCheck.stateCode : undefined;
+  const posState = (extracted.placeOfSupplyStateCode || '').trim().slice(0, 2);
+  const hasCgstSgst = (extracted.cgstPaise || 0) > 0 || (extracted.sgstPaise || 0) > 0;
+  const hasIgst = (extracted.igstPaise || 0) > 0;
+
+  if (supplierState && posState && /^\d{2}$/.test(posState)) {
+    const intraState = supplierState === posState;
+    if (!intraState && hasCgstSgst) {
+      problems.push({
+        code: 'TAX_TYPE_MISMATCH',
+        severity: 'serious',
+        title: 'CGST + SGST charged on inter-state supply',
+        detail: `Supplier state ${supplierState} and place of supply ${posState} require IGST`,
+        extraPaise: 0,
+      });
+    } else if (intraState && hasIgst) {
+      problems.push({
+        code: 'TAX_TYPE_MISMATCH',
+        severity: 'serious',
+        title: 'IGST charged on intra-state supply',
+        detail: `Supplier state ${supplierState} and place of supply ${posState} require CGST + SGST`,
+        extraPaise: 0,
+      });
+    } else if (hasCgstSgst || hasIgst) {
+      checkedItems.push({
+        id: 'tax-type',
+        label: 'GST type (CGST/SGST vs IGST)',
+        status: 'ok',
+        statusText: 'OK',
+        detail: intraState ? 'Intra-state CGST + SGST verified' : 'Inter-state IGST verified',
+      });
+    }
+  } else if (hasCgstSgst || hasIgst) {
+    notCheckedItems.push({
+      id: 'tax-type',
+      label: 'GST type (CGST/SGST vs IGST)',
+      reason: 'Missing valid supplier state or place of supply state code',
+    });
+  }
+
+  checkedItems.push({
+    id: 'math',
+    label: 'Subtotal, GST & total math',
+    status: mathOk ? 'ok' : 'serious',
+    statusText: mathOk ? 'OK' : 'Check',
+    detail: mathOk
+      ? `${formatPaise(extracted.subtotalPaise, sym)} + ${formatPaise(effectiveTaxPaise, sym)} = ${formatPaise(extracted.totalPaise, sym)}`
+      : 'See flagged math or GST problems',
+  });
+
+  // 7. Purchase Order & Deliveries matching (in ANY sequence)
+  const matchedOrder = findMatchingOrder(extracted, orders, linkedOrderId);
+  if (!matchedOrder) {
+    notCheckedItems.push({
+      id: 'order-price',
+      label: 'Order price',
+      reason: 'No purchase order linked to this invoice',
+    });
+    notCheckedItems.push({
+      id: 'goods-received',
+      label: 'Delivery quantity',
+      reason: 'No purchase order linked to this invoice',
+    });
+  } else {
+    const orderDeliveries = deliveries.filter((d) => d.orderId === matchedOrder.id);
+    const deliveredByItem = new Map<string, Decimal>();
+    for (const del of orderDeliveries) {
+      for (const di of del.items) {
+        const prev = deliveredByItem.get(di.itemId) || new Decimal(0);
+        deliveredByItem.set(di.itemId, prev.plus(new Decimal(di.deliveredQty || '0')));
+      }
+    }
+
+    let orderItemsOk = true;
+    let orderPriceOk = true;
+    let orderQtyOk = true;
+
+    for (const invLine of extracted.lineItems) {
+      const invNorm = normalizeItemName(invLine.description);
+      const poItem = matchedOrder.items.find((oi) => normalizeItemName(oi.description) === invNorm);
+
+      if (!poItem) {
+        orderItemsOk = false;
+        problems.push({
+          code: 'ITEM_NOT_ON_ORDER',
+          severity: 'serious',
+          title: 'Item not on purchase order',
+          detail: `"${invLine.description}" is billed on the invoice but missing from order ${matchedOrder.poNumber}`,
+          extraPaise: Math.max(0, invLine.amountPaise || 0),
+        });
+        continue;
+      }
+
+      const lineQty = new Decimal(invLine.qty || '0');
+      matchedAllocations.push({ itemId: poItem.itemId, qty: lineQty.toString() });
+
+      // Price check: compare MONEY LOST (unit gap × quantity) in integer paise
+      const allowedUnitDeltaPaise = new Decimal(poItem.unitPricePaise)
+        .times(Math.max(0, settings.priceTolerancePct || 0))
+        .div(100)
+        .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+        .toNumber();
+      const unitGapPaise = invLine.unitPricePaise - poItem.unitPricePaise;
+      if (poItem.unitPricePaise > 0 && unitGapPaise > allowedUnitDeltaPaise) {
+        const moneyLostPaise = new Decimal(unitGapPaise)
+          .times(lineQty)
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          .toNumber();
+        if (moneyLostPaise > tolPaise) {
+          orderPriceOk = false;
+          problems.push({
+            code: 'PRICE_OVERCHARGE',
+            severity: 'serious',
+            title: `Price overcharge of ${formatPaise(moneyLostPaise, sym)}`,
+            detail: `${poItem.description}: order ${formatPaise(poItem.unitPricePaise, sym)}, billed ${formatPaise(invLine.unitPricePaise, sym)} × ${lineQty.toString()} = ${formatPaise(moneyLostPaise, sym)} extra`,
+            extraPaise: moneyLostPaise,
+          });
+        }
+      }
+
+      // Cumulative quantity check across multiple deliveries
+      const previouslyBilled = new Decimal(poItem.billedQty || '0');
+      const cumulativeBilled = previouslyBilled.plus(lineQty);
+      const totalDelivered = deliveredByItem.get(poItem.itemId) || new Decimal(0);
+      const orderedQty = new Decimal(poItem.orderedQty || '0');
+
+      if (cumulativeBilled.gt(totalDelivered)) {
+        orderQtyOk = false;
+        const shortQty = cumulativeBilled.minus(totalDelivered);
+        const valuePaise = shortQty.times(poItem.unitPricePaise).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+        problems.push({
+          code: 'QTY_EXCEEDS_RECEIVED',
+          severity: 'serious',
+          title: 'Billed beyond received quantity',
+          detail: `${poItem.description}: received ${totalDelivered.toString()}, cumulative billed ${cumulativeBilled.toString()} (${shortQty.toString()} extra)`,
+          extraPaise: valuePaise,
+        });
+      }
+      if (cumulativeBilled.gt(orderedQty)) {
+        orderQtyOk = false;
+        const overQty = cumulativeBilled.minus(orderedQty);
+        problems.push({
+          code: 'QTY_EXCEEDS_ORDERED',
+          severity: 'serious',
+          title: 'Billed beyond ordered quantity',
+          detail: `${poItem.description}: ordered ${orderedQty.toString()}, cumulative billed ${cumulativeBilled.toString()}`,
+          extraPaise: overQty.times(poItem.unitPricePaise).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber(),
+        });
+      }
+
+      // GST rate check vs order item
+      const billedGst = invLine.gstRate > 0 ? invLine.gstRate : extracted.taxRate;
+      if (poItem.gstRate > 0 && billedGst > 0 && Math.abs(billedGst - poItem.gstRate) > 0.1) {
+        problems.push({
+          code: 'GST_RATE_ORDER_MISMATCH',
+          severity: 'serious',
+          title: `GST charged at ${billedGst}% instead of ${poItem.gstRate}%`,
+          detail: `${poItem.description}: order expects ${poItem.gstRate}%, invoice charges ${billedGst}%`,
+          extraPaise: 0,
+        });
+      }
+    }
+
+    // Fallback order-level GST rate check when invoice has no per-line gstRate
+    const poGst = matchedOrder.items[0]?.gstRate || 0;
+    if (
+      poGst > 0 &&
+      extracted.taxRate > 0 &&
+      Math.abs(extracted.taxRate - poGst) > 0.1 &&
+      !problems.some((p) => p.code === 'GST_RATE_ORDER_MISMATCH')
+    ) {
+      problems.push({
+        code: 'GST_RATE_ORDER_MISMATCH',
+        severity: 'serious',
+        title: `GST charged at ${extracted.taxRate}% instead of ${poGst}%`,
+        detail: `Order ${matchedOrder.poNumber} expects ${poGst}%, invoice charges ${extracted.taxRate}%`,
+        extraPaise: 0,
+      });
+    }
+
+    checkedItems.push({
+      id: 'order-items',
+      label: 'Items on order',
+      status: orderItemsOk ? 'ok' : 'serious',
+      statusText: orderItemsOk ? 'OK' : 'Serious',
+      detail: orderItemsOk ? `All items found on ${matchedOrder.poNumber}` : 'One or more billed items are not on the order',
+    });
+    checkedItems.push({
+      id: 'order-price',
+      label: 'Order price',
+      status: orderPriceOk ? 'ok' : 'serious',
+      statusText: orderPriceOk ? 'OK' : 'Serious',
+      detail: orderPriceOk ? `Matched item prices against ${matchedOrder.poNumber}` : 'Price overcharge found',
+    });
+    checkedItems.push({
+      id: 'goods-received',
+      label: 'Delivery quantity',
+      status: orderQtyOk ? 'ok' : 'serious',
+      statusText: orderQtyOk ? 'OK' : 'Serious',
+      detail: orderQtyOk ? 'Within delivered & ordered quantity' : 'Exceeds delivered or ordered quantity',
+    });
+  }
+
+  // 8. High-value advisory check
+  if (settings.highValueThresholdPaise > 0 && extracted.totalPaise >= settings.highValueThresholdPaise) {
+    problems.push({
+      code: 'HIGH_VALUE_REVIEW',
+      severity: 'check',
+      title: `High-value invoice (above ${formatPaise(settings.highValueThresholdPaise, sym)})`,
+      detail: 'Give this invoice a quick human look before approving payment',
+      extraPaise: 0,
+    });
+  }
+
+  // Sort ALL problems by importance: serious first, then highest extraPaise
+  problems.sort((a, b) => {
+    const rankDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
+    if (rankDiff !== 0) return rankDiff;
+    return b.extraPaise - a.extraPaise;
+  });
+
+  const extraPaise = problems.reduce((max, p) => Math.max(max, p.extraPaise), 0);
+  const topProblem = problems[0];
+  const severity: Severity = topProblem ? topProblem.severity : 'ok';
+
+  let headline = 'All checked details look good';
+  let headlineNote = 'no problems found in checked items';
+  let shortSummary = 'Ready for approval';
+  let comparisonTitle = 'Invoice total breakdown';
+  let expectedLabel = 'Subtotal + tax';
+  let expectedValue = formatPaise(extracted.subtotalPaise + effectiveTaxPaise, sym);
+  let actualLabel = 'Invoice total';
+  let actualValue = formatPaise(extracted.totalPaise, sym);
+
+  if (topProblem) {
+    headline = topProblem.title;
+    headlineNote = topProblem.detail;
+    shortSummary = topProblem.title;
+    if (problems.length > 1) {
+      headlineNote = `${topProblem.detail} (+${problems.length - 1} more ${problems.length - 1 === 1 ? 'issue' : 'issues'})`;
+    }
+  } else if (!matchedOrder) {
+    headline = 'Price and delivery not checked';
+    headlineNote = 'Add the purchase order and delivery records to compare prices and quantities';
+    shortSummary = 'Price and delivery not checked';
+  }
+
+  const status: 'needs_check' | 'waiting_approval' =
+    problems.length > 0 ? 'needs_check' : 'waiting_approval';
+
+  const emailIssues = problems.map((p, idx) => `${idx + 1}. ${p.title}: ${p.detail}`).join('\n');
+  const emailDraft = emailIssues
+    ? `Hi ${extracted.supplierName || 'Supplier'},\n\nWe reviewed invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)}) and found the following items to resolve:\n\n${emailIssues}\n\nPlease send an updated invoice or confirm.\n\nThank you.`
+    : `Hi ${extracted.supplierName || 'Supplier'},\n\nCould you please confirm the details on invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)})?\n\nThank you.`;
+
+  return {
+    status,
+    severity,
+    extraPaise,
+    problems,
+    checkedItems,
+    notCheckedItems,
+    headline,
+    headlineNote,
+    shortSummary,
+    comparisonTitle,
+    expectedLabel,
+    expectedValue,
+    actualLabel,
+    actualValue,
+    linkedOrderId: matchedOrder?.id || '',
+    matchedSupplierId: matchedSupplier?.id || '',
+    matchedAllocations,
+    promptInjectionDetected,
+    emailDraft: emailDraft.slice(0, 3000),
+  };
+}

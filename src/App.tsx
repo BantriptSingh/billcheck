@@ -1,43 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import type { Unsubscribe } from 'firebase/firestore';
 import { auth, googleProvider } from './lib/firebase';
+import { apiRequest } from './lib/apiClient';
+import { uploadInvoiceToStorage } from './lib/storageUpload';
 import {
-  acceptTeamInvite,
-  confirmInvoiceBankChange,
-  createCompanyAndOwner,
-  createTeamInvite,
-  ensureInitialUserProfile,
-  getFreshIdToken,
   loadCompanyWorkspace,
   loadPendingInvitesForEmail,
-  removeCompanyMember,
-  revokeTeamInvite,
-  saveInvoice,
-  saveOrderAndLink,
-  saveSupplierBankDetails,
-  updateCompanySettings,
-  updateInvoiceStatus,
-  updateInvoiceVerification,
-  updateMemberRole,
+  loadUserProfile,
+  subscribeToInvoice,
   updateUserTheme,
 } from './lib/firestoreService';
-import { evaluateInvoice, normalizeText } from './lib/verification';
 import type {
-  CheckingStep,
+  CheckingStepRecord,
   Company,
   CompanyMember,
-  ExtractedInvoiceData,
   InvoiceRecord,
   MemberRole,
-  PurchaseOrder,
+  OrderDeliveryV2,
+  OrderV2,
   ScreenName,
   SourceType,
-  SupplierRecord,
+  SupplierV2,
   TeamInvite,
   ThemeMode,
   UserProfile,
 } from './types/invoice';
-import { DEFAULT_COMPANY_SETTINGS } from './types/invoice';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingScreen } from './components/LandingScreen';
 import { OnboardingScreen } from './components/OnboardingScreen';
@@ -53,22 +41,13 @@ import { PhotoNotReadableScreen } from './components/PhotoNotReadableScreen';
 import { UploadInvoiceModal } from './components/UploadInvoiceModal';
 import { AddOrderModal } from './components/AddOrderModal';
 
-const REAL_CHECKING_STEPS: CheckingStep[] = [
-  { id: 'read', label: 'Read the invoice', doneStatus: 'ok', doneText: 'OK' },
-  { id: 'details', label: 'Check details & math', doneStatus: 'ok', doneText: 'OK' },
-  { id: 'gst', label: 'Check GST & GST number', doneStatus: 'ok', doneText: 'OK' },
-  { id: 'dup', label: 'Check duplicates & bank', doneStatus: 'ok', doneText: 'OK' },
-  { id: 'order', label: 'Compare against orders', doneStatus: 'check', doneText: 'Check' },
+const INITIAL_CHECKING_STEPS: CheckingStepRecord[] = [
+  { id: 'upload', label: 'Upload file safely', state: 'running' },
+  { id: 'file', label: 'Verify file type and size', state: 'waiting' },
+  { id: 'read', label: 'Read the invoice', state: 'waiting' },
+  { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
+  { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
 ];
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read file'));
-    reader.readAsDataURL(file);
-  });
-}
 
 async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
@@ -95,28 +74,6 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function invoiceToExtracted(inv: InvoiceRecord): ExtractedInvoiceData {
-  return {
-    readable: true,
-    supplierName: inv.supplierName,
-    supplierGstin: inv.supplierGstin,
-    invoiceNumber: inv.invoiceNumber,
-    poNumber: inv.poNumber,
-    invoiceDate: inv.invoiceDate,
-    currencySymbol: inv.currencySymbol,
-    subtotalAmount: inv.subtotalAmount,
-    taxAmount: inv.taxAmount,
-    taxRate: inv.taxRate,
-    taxLabel: inv.taxLabel,
-    totalAmount: inv.totalAmount,
-    bankName: inv.bankName,
-    bankAccountLast4: inv.bankAccountLast4,
-    bankAccountHash: inv.bankAccountHash,
-    bankIfsc: inv.bankIfsc,
-    lineItems: inv.lineItems,
-  };
-}
-
 function BillCheckApp() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<User | null>(null);
@@ -131,8 +88,9 @@ function BillCheckApp() {
   const [screen, setScreen] = useState<ScreenName>('invoices');
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
-  const [orders, setOrders] = useState<PurchaseOrder[]>([]);
-  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
+  const [, setOrders] = useState<OrderV2[]>([]);
+  const [, setDeliveries] = useState<OrderDeliveryV2[]>([]);
+  const [, setSuppliers] = useState<SupplierV2[]>([]);
   const [members, setMembers] = useState<CompanyMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [pendingUserInvites, setPendingUserInvites] = useState<TeamInvite[]>([]);
@@ -143,26 +101,27 @@ function BillCheckApp() {
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAddOrderModal, setShowAddOrderModal] = useState(false);
 
-  const [checkingSteps, setCheckingSteps] = useState<CheckingStep[]>(REAL_CHECKING_STEPS);
-  const [completedStepCount, setCompletedStepCount] = useState(0);
+  const [checkingSteps, setCheckingSteps] = useState<CheckingStepRecord[]>(INITIAL_CHECKING_STEPS);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [unreadableReason, setUnreadableReason] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
 
-  const timerIdsRef = useRef<number[]>([]);
+  const activeCheckUnsubRef = useRef<Unsubscribe | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const clearTimers = useCallback(() => {
-    timerIdsRef.current.forEach((id) => window.clearTimeout(id));
-    timerIdsRef.current = [];
+  const stopCheckListener = useCallback(() => {
+    if (activeCheckUnsubRef.current) {
+      activeCheckUnsubRef.current();
+      activeCheckUnsubRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
     return () => {
-      clearTimers();
+      stopCheckListener();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [clearTimers]);
+  }, [stopCheckListener]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('theme-genz', theme === 'genz');
@@ -179,11 +138,15 @@ function BillCheckApp() {
     setWorkspaceError(null);
     try {
       const email = user.email || '';
-      const userProfile = await ensureInitialUserProfile(
-        user.uid,
+      const existingProfile = await loadUserProfile(user.uid);
+      const userProfile: UserProfile = existingProfile || {
+        uid: user.uid,
         email,
-        user.displayName || ''
-      );
+        displayName: user.displayName || email.split('@')[0] || 'User',
+        companyId: '',
+        role: 'none',
+        theme: 'clear',
+      };
       setProfile(userProfile);
       setTheme(userProfile.theme || 'clear');
 
@@ -193,6 +156,7 @@ function BillCheckApp() {
         setCompany(null);
         setInvoices([]);
         setOrders([]);
+        setDeliveries([]);
         setSuppliers([]);
         setMembers([]);
         setInvites([]);
@@ -203,6 +167,7 @@ function BillCheckApp() {
       setCompany(ws.company);
       setInvoices(ws.invoices);
       setOrders(ws.orders);
+      setDeliveries(ws.deliveries);
       setSuppliers(ws.suppliers);
       setMembers(ws.members);
       setInvites(ws.invites);
@@ -221,10 +186,12 @@ function BillCheckApp() {
       if (user) {
         void hydrateWorkspace(user);
       } else {
+        stopCheckListener();
         setProfile(null);
         setCompany(null);
         setInvoices([]);
         setOrders([]);
+        setDeliveries([]);
         setSuppliers([]);
         setMembers([]);
         setInvites([]);
@@ -235,7 +202,7 @@ function BillCheckApp() {
       }
     });
     return unsub;
-  }, [hydrateWorkspace]);
+  }, [hydrateWorkspace, stopCheckListener]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -257,13 +224,13 @@ function BillCheckApp() {
   };
 
   const handleSignOut = async () => {
-    clearTimers();
+    stopCheckListener();
     await signOut(auth);
   };
 
   const handleThemeChange = async (next: ThemeMode) => {
     setTheme(next);
-    if (fbUser && profile) {
+    if (fbUser && profile?.companyId) {
       setProfile({ ...profile, theme: next });
       try {
         await updateUserTheme(fbUser.uid, next);
@@ -275,18 +242,23 @@ function BillCheckApp() {
 
   const handleCreateCompany = async (companyName: string, gstin: string) => {
     if (!fbUser) return;
-    const res = await createCompanyAndOwner({
+    const res = await apiRequest<{ company: Company; member: CompanyMember }>('/api/companies', {
+      method: 'POST',
+      body: { name: companyName, gstin },
+    });
+    setCompany(res.company);
+    setMembers([res.member]);
+    setProfile({
       uid: fbUser.uid,
       email: fbUser.email || '',
       displayName: fbUser.displayName || '',
-      companyName,
-      gstin,
+      companyId: res.company.id,
+      role: 'owner',
+      theme,
     });
-    setCompany(res.company);
-    setProfile(res.profile);
-    setMembers([res.member]);
     setInvoices([]);
     setOrders([]);
+    setDeliveries([]);
     setSuppliers([]);
     setInvites([]);
     setScreen('invoices');
@@ -294,27 +266,14 @@ function BillCheckApp() {
 
   const handleAcceptInvite = async (invite: TeamInvite) => {
     if (!fbUser) return;
-    await acceptTeamInvite({
-      invite,
-      uid: fbUser.uid,
-      email: fbUser.email || '',
-      displayName: fbUser.displayName || '',
+    await apiRequest('/api/invites/accept', {
+      method: 'POST',
+      body: { inviteId: invite.id },
     });
     await hydrateWorkspace(fbUser);
     setScreen('invoices');
     showToast(`Joined ${invite.companyName}`);
   };
-
-  const activeSettings = useMemo(() => {
-    if (!company) return DEFAULT_COMPANY_SETTINGS;
-    return {
-      roundingTolerance: company.roundingTolerance,
-      priceTolerancePct: company.priceTolerancePct,
-      highValueThreshold: company.highValueThreshold,
-      requireOwnerForBankChange: company.requireOwnerForBankChange,
-      defaultGstRate: company.defaultGstRate,
-    };
-  }, [company]);
 
   const userRole: MemberRole = useMemo(() => {
     if (!fbUser) return 'viewer';
@@ -324,8 +283,14 @@ function BillCheckApp() {
     return 'viewer';
   }, [fbUser, members, profile]);
 
-  const pendingInvoices = useMemo(
-    () => invoices.filter((inv) => inv.status === 'pending'),
+  const openInvoices = useMemo(
+    () =>
+      invoices.filter(
+        (inv) =>
+          inv.status === 'checking' ||
+          inv.status === 'needs_check' ||
+          inv.status === 'waiting_approval'
+      ),
     [invoices]
   );
   const approvedInvoices = useMemo(
@@ -346,357 +311,214 @@ function BillCheckApp() {
     };
   }, [invoices, selectedInvoiceId, sessionPreviews]);
 
-  const hasSavedBankForSelected = useMemo(() => {
-    if (!selectedInvoice) return false;
-    const match = suppliers.find((s) => s.normalizedName === selectedInvoice.normalizedSupplier);
-    return Boolean(match?.bankAccountHash);
-  }, [selectedInvoice, suppliers]);
-
   const handleUploadFile = async (file: File, sourceType: SourceType) => {
     if (!fbUser || !company) return;
     setShowUploadModal(false);
     setUnreadableReason(undefined);
     setCheckError(null);
+    stopCheckListener();
 
-    if (file.size > 10 * 1024 * 1024) {
-      setUnreadableReason('Please pick a photo or PDF smaller than 10 MB.');
-      setScreen('unreadable');
-      return;
-    }
-
-    const isPdf = file.type === 'application/pdf';
-    if (!file.type.startsWith('image/') && !isPdf) {
-      setUnreadableReason('Please choose a photo (JPG, PNG, WebP) or PDF invoice.');
-      setScreen('unreadable');
-      return;
-    }
-
-    clearTimers();
-    setCheckingSteps(REAL_CHECKING_STEPS);
-    setCompletedStepCount(0);
+    setCheckingSteps(INITIAL_CHECKING_STEPS);
     setScreen('checking');
 
-    // Step progression while real Gemini call completes
-    [500, 1100, 1700].forEach((ms, idx) => {
-      const id = window.setTimeout(() => setCompletedStepCount(idx + 1), ms);
-      timerIdsRef.current.push(id);
-    });
-
     try {
-      const [dataUrl, idToken] = await Promise.all([
-        readFileAsDataUrl(file),
-        getFreshIdToken(),
+      // 1. Shrink photo (max 2500px) and upload directly to company path in Firebase Storage
+      const { invoiceId, storagePath, previewObjectUrl } = await uploadInvoiceToStorage(
+        company.id,
+        file
+      );
+
+      setCheckingSteps([
+        { id: 'upload', label: 'Upload file safely', state: 'done', status: 'ok', statusText: 'OK' },
+        { id: 'file', label: 'Verify file type and size', state: 'running' },
+        { id: 'read', label: 'Read the invoice', state: 'waiting' },
+        { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
+        { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
       ]);
 
-      const resp = await fetch('/api/check-invoice', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          imageBase64: dataUrl,
-          mimeType: file.type,
-        }),
+      // 2. Listen to real server-persisted checkingSteps in Firestore (zero timers!)
+      activeCheckUnsubRef.current = subscribeToInvoice(company.id, invoiceId, (liveInv) => {
+        if (liveInv.checkingSteps && liveInv.checkingSteps.length > 0) {
+          setCheckingSteps([
+            { id: 'upload', label: 'Upload file safely', state: 'done', status: 'ok', statusText: 'OK' },
+            ...liveInv.checkingSteps,
+          ]);
+        }
       });
 
-      const payload = await resp.json().catch(() => ({}));
-      clearTimers();
+      // 3. Send ONLY the Storage path to the server API
+      const payload = await apiRequest<{
+        readable: boolean;
+        reason?: string;
+        invoice?: InvoiceRecord;
+      }>('/api/invoices/check', {
+        method: 'POST',
+        body: {
+          companyId: company.id,
+          invoiceId,
+          storagePath,
+          sourceType,
+        },
+      });
 
-      if (!resp.ok) {
-        setCheckError(payload?.error || 'Could not read this invoice right now. Please try again.');
-        return;
-      }
+      stopCheckListener();
 
       if (!payload.readable) {
-        setUnreadableReason(payload.unreadableReason || undefined);
+        setUnreadableReason(payload.reason || undefined);
         setScreen('unreadable');
         return;
       }
 
-      const extracted = payload as ExtractedInvoiceData;
-      const result = evaluateInvoice({
-        extracted,
-        existingInvoices: invoices,
-        suppliers,
-        orders,
-        settings: activeSettings,
-      });
+      if (payload.invoice) {
+        const saved = payload.invoice;
+        setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewObjectUrl }));
+        setInvoices((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
+        setSelectedInvoiceId(saved.id);
+        setScreen('result');
+        return;
+      }
 
-      const saved = await saveInvoice(company.id, {
-        uploadedBy: fbUser.uid,
-        sourceType,
-        supplierName: extracted.supplierName,
-        normalizedSupplier: normalizeText(extracted.supplierName),
-        supplierGstin: extracted.supplierGstin,
-        invoiceNumber: extracted.invoiceNumber,
-        normalizedInvoiceNumber: normalizeText(extracted.invoiceNumber),
-        poNumber: extracted.poNumber,
-        invoiceDate: extracted.invoiceDate,
-        currencySymbol: extracted.currencySymbol,
-        subtotalAmount: extracted.subtotalAmount,
-        taxAmount: extracted.taxAmount,
-        taxRate: extracted.taxRate,
-        taxLabel: extracted.taxLabel,
-        totalAmount: extracted.totalAmount,
-        extraAmount: result.extraAmount,
-        bankName: extracted.bankName,
-        bankAccountLast4: extracted.bankAccountLast4,
-        bankAccountHash: extracted.bankAccountHash,
-        bankIfsc: extracted.bankIfsc,
-        bankChangeConfirmed: false,
-        severity: result.severity,
-        issueType: result.issueType,
-        shortSummary: result.shortSummary,
-        headline: result.headline,
-        headlineNote: result.headlineNote,
-        comparisonTitle: result.comparisonTitle,
-        expectedLabel: result.expectedLabel,
-        expectedValue: result.expectedValue,
-        actualLabel: result.actualLabel,
-        actualValue: result.actualValue,
-        linkedOrderId: result.linkedOrderId,
-        checkedItems: result.checkedItems,
-        notCheckedItems: result.notCheckedItems,
-        lineItems: extracted.lineItems,
-        emailDraft: result.emailDraft,
-        status: 'pending',
-        handledBy: '',
-      });
-
-      // Hold the preview only in session memory (never stored as a large blob in Firestore)
-      const previewUrl = isPdf ? URL.createObjectURL(file) : dataUrl;
-      setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewUrl }));
-      setInvoices((prev) => [saved, ...prev]);
-
+      setCheckError('Could not finish checking. Please try again.');
+    } catch (err) {
+      stopCheckListener();
       setCheckingSteps((prev) =>
-        prev.map((step, i) =>
-          i === prev.length - 1
-            ? {
-                ...step,
-                doneStatus: saved.severity,
-                doneText:
-                  saved.severity === 'serious'
-                    ? 'Serious'
-                    : saved.severity === 'check'
-                      ? 'Check'
-                      : 'OK',
-              }
+        prev.map((step) =>
+          step.state === 'running'
+            ? { ...step, state: 'failed', status: 'serious', statusText: 'Failed' }
             : step
         )
       );
-      setCompletedStepCount(REAL_CHECKING_STEPS.length);
-
-      const doneTimer = window.setTimeout(() => {
-        setSelectedInvoiceId(saved.id);
-        setScreen('result');
-      }, 350);
-      timerIdsRef.current.push(doneTimer);
-    } catch {
-      clearTimers();
-      setCheckError('Something went wrong while checking the invoice. Please try again.');
+      setCheckError(
+        err instanceof Error
+          ? err.message
+          : 'Could not finish checking this invoice. Please try again.'
+      );
     }
   };
 
-  const handleApproveInvoice = async (inv: InvoiceRecord) => {
-    if (!fbUser || !company) return;
-    await updateInvoiceStatus(company.id, inv.id, 'approved', fbUser.uid);
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === inv.id ? { ...item, status: 'approved', handledBy: fbUser.uid } : item
-      )
-    );
+  const handleApproveInvoice = async (inv: InvoiceRecord, reason?: string) => {
+    if (!company) return;
+    await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/approve`, {
+      method: 'POST',
+      body: { companyId: company.id, reason: reason || '' },
+    });
+    if (fbUser) {
+      await hydrateWorkspace(fbUser);
+    }
     setSelectedInvoiceId(null);
     setScreen('invoices');
-    showToast(`${inv.supplierName} approved`);
+    showToast(`${inv.supplierName || 'Invoice'} approved`);
   };
 
   const handleCopyAndSendBack = async (inv: InvoiceRecord, emailText: string) => {
-    if (!fbUser || !company) return;
+    if (!company) return;
     const copied = await copyToClipboard(emailText);
     setSendBackInvoice(null);
-    await updateInvoiceStatus(company.id, inv.id, 'sent_back', fbUser.uid, emailText);
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === inv.id
-          ? { ...item, status: 'sent_back', handledBy: fbUser.uid, emailDraft: emailText }
-          : item
-      )
-    );
+    try {
+      await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/send-back`, {
+        method: 'POST',
+        body: { companyId: company.id, emailDraft: emailText },
+      });
+      if (fbUser) {
+        await hydrateWorkspace(fbUser);
+      }
+      setSelectedInvoiceId(null);
+      setScreen('invoices');
+      showToast(copied ? 'Email copied and invoice sent back' : 'Invoice sent back');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not send back invoice.');
+    }
+  };
+
+  const handleArchiveInvoice = async (inv: InvoiceRecord) => {
+    if (!company) return;
+    await apiRequest(`/api/invoices/${encodeURIComponent(inv.id)}/archive`, {
+      method: 'POST',
+      body: { companyId: company.id },
+    });
+    setInvoices((prev) => prev.filter((item) => item.id !== inv.id));
     setSelectedInvoiceId(null);
     setScreen('invoices');
-    showToast(copied ? 'Email copied and invoice sent back' : 'Invoice sent back');
+    showToast('Invoice archived');
   };
 
   const handleAddOrderAndRecheck = async (input: {
     poNumber: string;
     supplierName: string;
-    itemDescription: string;
-    orderedQty: number;
-    receivedQty: number;
-    unitPrice: number;
-    gstRate: number;
+    supplierGstin: string;
+    items: Array<{
+      itemId: string;
+      description: string;
+      orderedQty: string;
+      unitPricePaise: number;
+      gstRate: number;
+    }>;
+    deliveredItems: Array<{
+      itemId: string;
+      deliveredQty: string;
+    }>;
   }) => {
-    if (!fbUser || !company || !selectedInvoice) return;
-    const newOrder = await saveOrderAndLink(company.id, fbUser.uid, input);
-    const nextOrders = [newOrder, ...orders];
-    setOrders(nextOrders);
-
-    const recomputed = evaluateInvoice({
-      extracted: invoiceToExtracted(selectedInvoice),
-      existingInvoices: invoices,
-      suppliers,
-      orders: nextOrders,
-      settings: activeSettings,
-      currentInvoiceId: selectedInvoice.id,
-      linkedOrderId: newOrder.id,
-      bankChangeConfirmed: selectedInvoice.bankChangeConfirmed,
-    });
-
-    await updateInvoiceVerification(company.id, selectedInvoice.id, {
-      linkedOrderId: newOrder.id,
-      severity: recomputed.severity,
-      issueType: recomputed.issueType,
-      extraAmount: recomputed.extraAmount,
-      shortSummary: recomputed.shortSummary,
-      headline: recomputed.headline,
-      headlineNote: recomputed.headlineNote,
-      comparisonTitle: recomputed.comparisonTitle,
-      expectedLabel: recomputed.expectedLabel,
-      expectedValue: recomputed.expectedValue,
-      actualLabel: recomputed.actualLabel,
-      actualValue: recomputed.actualValue,
-      checkedItems: recomputed.checkedItems,
-      notCheckedItems: recomputed.notCheckedItems,
-      emailDraft: recomputed.emailDraft,
-    });
-
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === selectedInvoice.id
-          ? {
-              ...item,
-              linkedOrderId: newOrder.id,
-              severity: recomputed.severity,
-              issueType: recomputed.issueType,
-              extraAmount: recomputed.extraAmount,
-              shortSummary: recomputed.shortSummary,
-              headline: recomputed.headline,
-              headlineNote: recomputed.headlineNote,
-              comparisonTitle: recomputed.comparisonTitle,
-              expectedLabel: recomputed.expectedLabel,
-              expectedValue: recomputed.expectedValue,
-              actualLabel: recomputed.actualLabel,
-              actualValue: recomputed.actualValue,
-              checkedItems: recomputed.checkedItems,
-              notCheckedItems: recomputed.notCheckedItems,
-              emailDraft: recomputed.emailDraft,
-            }
-          : item
-      )
-    );
-    showToast('Order added and invoice re-checked');
-  };
-
-  const handleSaveSupplierBank = async (note: string) => {
-    if (!fbUser || !company || !selectedInvoice) return;
-    const saved = await saveSupplierBankDetails(
-      company.id,
-      fbUser.uid,
-      {
-        name: selectedInvoice.supplierName,
-        gstin: selectedInvoice.supplierGstin,
-        bankName: selectedInvoice.bankName,
-        bankAccountLast4: selectedInvoice.bankAccountLast4,
-        bankAccountHash: selectedInvoice.bankAccountHash,
-        bankIfsc: selectedInvoice.bankIfsc,
-        note,
+    if (!company || !selectedInvoice) return;
+    const { order } = await apiRequest<{ order: OrderV2 }>('/api/orders', {
+      method: 'POST',
+      body: {
+        companyId: company.id,
+        poNumber: input.poNumber,
+        supplierName: input.supplierName,
+        supplierGstin: input.supplierGstin,
+        items: input.items,
       },
-      suppliers
-    );
-    setSuppliers((prev) => {
-      const rest = prev.filter((s) => s.id !== saved.id);
-      return [saved, ...rest];
     });
-    showToast('Supplier bank details saved');
+
+    if (input.deliveredItems.length > 0) {
+      await apiRequest(`/api/orders/${encodeURIComponent(order.id)}/deliveries`, {
+        method: 'POST',
+        body: {
+          companyId: company.id,
+          receivedDate: new Date().toISOString().slice(0, 10),
+          items: input.deliveredItems,
+        },
+      });
+    }
+
+    const { invoice: updated } = await apiRequest<{ invoice: InvoiceRecord }>(
+      `/api/invoices/${encodeURIComponent(selectedInvoice.id)}/recheck`,
+      {
+        method: 'POST',
+        body: { companyId: company.id, orderId: order.id },
+      }
+    );
+
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setOrders((prev) => [order, ...prev]);
+    showToast('Order saved and invoice re-checked');
   };
 
   const handleConfirmBankChange = async (note: string) => {
-    if (!fbUser || !company || !selectedInvoice) return;
-    const nextSupplierDraft: SupplierRecord = {
-      id: 'temp',
-      companyId: company.id,
-      name: selectedInvoice.supplierName,
-      normalizedName: selectedInvoice.normalizedSupplier,
-      gstin: selectedInvoice.supplierGstin,
-      bankName: selectedInvoice.bankName,
-      bankAccountLast4: selectedInvoice.bankAccountLast4,
-      bankAccountHash: selectedInvoice.bankAccountHash,
-      bankIfsc: selectedInvoice.bankIfsc,
-      bankConfirmedBy: fbUser.uid,
-      bankConfirmedNote: note,
-    };
-    const tempSuppliers = [
-      nextSupplierDraft,
-      ...suppliers.filter((s) => s.normalizedName !== selectedInvoice.normalizedSupplier),
-    ];
-
-    const recomputed = evaluateInvoice({
-      extracted: invoiceToExtracted(selectedInvoice),
-      existingInvoices: invoices,
-      suppliers: tempSuppliers,
-      orders,
-      settings: activeSettings,
-      currentInvoiceId: selectedInvoice.id,
-      linkedOrderId: selectedInvoice.linkedOrderId || undefined,
-      bankChangeConfirmed: true,
+    if (!company || !selectedInvoice || !fbUser) return;
+    await apiRequest(`/api/invoices/${encodeURIComponent(selectedInvoice.id)}/confirm-bank`, {
+      method: 'POST',
+      body: { companyId: company.id, note },
     });
-
-    const saved = await confirmInvoiceBankChange({
-      companyId: company.id,
-      invoice: selectedInvoice,
-      ownerUid: fbUser.uid,
-      note,
-      existingSuppliers: suppliers,
-      recomputed,
-    });
-
-    setSuppliers((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === selectedInvoice.id
-          ? {
-              ...item,
-              bankChangeConfirmed: true,
-              severity: recomputed.severity,
-              issueType: recomputed.issueType,
-              shortSummary: recomputed.shortSummary,
-              headline: recomputed.headline,
-              headlineNote: recomputed.headlineNote,
-              checkedItems: recomputed.checkedItems,
-              notCheckedItems: recomputed.notCheckedItems,
-            }
-          : item
-      )
-    );
-    showToast('Bank change confirmed');
+    await hydrateWorkspace(fbUser);
+    showToast('Bank account confirmed');
   };
 
   const handleInvite = async (email: string, role: MemberRole) => {
-    if (!fbUser || !company) return;
-    const inv = await createTeamInvite({
-      companyId: company.id,
-      companyName: company.name,
-      email,
-      role,
-      createdBy: fbUser.uid,
+    if (!company) return;
+    const { invite } = await apiRequest<{ invite: TeamInvite }>('/api/invites', {
+      method: 'POST',
+      body: { companyId: company.id, email, role },
     });
-    setInvites((prev) => [inv, ...prev]);
+    setInvites((prev) => [invite, ...prev]);
     showToast(`Invite sent to ${email}`);
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
-    await revokeTeamInvite(inviteId);
+    await apiRequest(`/api/invites/${encodeURIComponent(inviteId)}/revoke`, {
+      method: 'POST',
+      body: {},
+    });
     setInvites((prev) =>
       prev.map((i) => (i.id === inviteId ? { ...i, status: 'revoked' } : i))
     );
@@ -705,26 +527,34 @@ function BillCheckApp() {
 
   const handleUpdateRole = async (memberUid: string, role: MemberRole) => {
     if (!company) return;
-    await updateMemberRole(company.id, memberUid, role);
+    await apiRequest(`/api/members/${encodeURIComponent(memberUid)}`, {
+      method: 'PATCH',
+      body: { companyId: company.id, role },
+    });
     setMembers((prev) => prev.map((m) => (m.uid === memberUid ? { ...m, role } : m)));
     showToast('Role updated');
   };
 
   const handleRemoveMember = async (memberUid: string) => {
     if (!company) return;
-    await removeCompanyMember(company.id, memberUid);
+    await apiRequest(
+      `/api/members/${encodeURIComponent(memberUid)}?companyId=${encodeURIComponent(company.id)}`,
+      { method: 'DELETE' }
+    );
     setMembers((prev) => prev.filter((m) => m.uid !== memberUid));
     showToast('Member removed');
   };
 
   const handleSaveSettings = async (patch: Partial<Company>) => {
     if (!company) return;
-    await updateCompanySettings(company.id, patch);
+    await apiRequest('/api/settings', {
+      method: 'PATCH',
+      body: { companyId: company.id, ...patch },
+    });
     setCompany({ ...company, ...patch });
     showToast('Settings saved');
   };
 
-  // Auth loading state
   if (!authReady || (fbUser && loadingWorkspace && !profile)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background text-on-background p-lg">
@@ -733,7 +563,6 @@ function BillCheckApp() {
     );
   }
 
-  // Signed-out first page
   if (!fbUser) {
     return (
       <LandingScreen
@@ -773,7 +602,6 @@ function BillCheckApp() {
     );
   }
 
-  // First use: ask for company name (or join invited team)
   if (!company) {
     return (
       <OnboardingScreen
@@ -815,7 +643,7 @@ function BillCheckApp() {
             <button
               type="button"
               onClick={() => {
-                clearTimers();
+                stopCheckListener();
                 setScreen('invoices');
               }}
               className="text-left font-headline text-title-lg text-on-surface hover:opacity-80 transition-opacity"
@@ -835,7 +663,7 @@ function BillCheckApp() {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    clearTimers();
+                    stopCheckListener();
                     setScreen(item.id);
                   }}
                   aria-current={active ? 'page' : undefined}
@@ -866,7 +694,7 @@ function BillCheckApp() {
             <button
               type="button"
               onClick={() => {
-                clearTimers();
+                stopCheckListener();
                 setScreen('invoices');
               }}
               className="inline-flex items-center gap-xs text-on-background font-label text-label-lg hover:opacity-80 transition-opacity whitespace-nowrap shrink-0"
@@ -897,7 +725,7 @@ function BillCheckApp() {
           {screen === 'invoices' && (
             <InvoicesScreen
               totalInvoiceCount={invoices.length}
-              pendingInvoices={pendingInvoices}
+              openInvoices={openInvoices}
               approvedInvoices={approvedInvoices}
               sentBackInvoices={sentBackInvoices}
               userRole={userRole}
@@ -913,10 +741,9 @@ function BillCheckApp() {
           {screen === 'checking' && (
             <CheckingScreen
               steps={checkingSteps}
-              completedCount={completedStepCount}
               error={checkError}
               onCancel={() => {
-                clearTimers();
+                stopCheckListener();
                 setCheckError(null);
                 setScreen('invoices');
               }}
@@ -926,14 +753,14 @@ function BillCheckApp() {
           {screen === 'result' && selectedInvoice && (
             <InvoiceResultScreen
               invoice={selectedInvoice}
+              currentUserUid={fbUser.uid}
               userRole={userRole}
               requireOwnerForBankChange={company.requireOwnerForBankChange}
-              hasSavedBankForSupplier={hasSavedBankForSelected}
               theme={theme}
               onSendBack={() => setSendBackInvoice(selectedInvoice)}
-              onApprove={() => void handleApproveInvoice(selectedInvoice)}
+              onApprove={(reason) => handleApproveInvoice(selectedInvoice, reason)}
+              onArchive={() => handleArchiveInvoice(selectedInvoice)}
               onOpenAddOrder={() => setShowAddOrderModal(true)}
-              onSaveSupplierBank={handleSaveSupplierBank}
               onConfirmBankChange={handleConfirmBankChange}
             />
           )}

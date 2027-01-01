@@ -133,7 +133,7 @@ export function OnboardingScreen({
                 maxLength={120}
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
-                placeholder="e.g. Patel Hardware & Tools"
+                placeholder="Your company or shop name"
                 className="w-full min-h-[48px] rounded-md bg-background border border-outline px-md font-body text-body-md text-on-background focus:outline-none focus:ring-2 focus:ring-primary"
               />
             </div>

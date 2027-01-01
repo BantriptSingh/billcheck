@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { InvoiceRecord } from '../types/invoice';
-import { formatMoney } from '../lib/verification';
+import { formatPaise } from '../lib/verification';
+import { fetchAuthorizedFileObjectUrl } from '../lib/apiClient';
 
 interface InvoiceDocumentPreviewProps {
   invoice: InvoiceRecord;
@@ -8,32 +9,61 @@ interface InvoiceDocumentPreviewProps {
 
 export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps) {
   const [imageFailed, setImageFailed] = useState(false);
+  const [openingFile, setOpeningFile] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [authorizedUrl, setAuthorizedUrl] = useState<string | null>(null);
 
+  const previewUrl = authorizedUrl || invoice.sessionPreviewUrl;
   const showSessionImage =
-    Boolean(invoice.sessionPreviewUrl) &&
+    Boolean(previewUrl) &&
     invoice.sourceType !== 'pdf' &&
     !imageFailed;
 
+  const handleOpenOriginal = async () => {
+    setOpeningFile(true);
+    setFileError(null);
+    try {
+      const { url } = await fetchAuthorizedFileObjectUrl(
+        `/api/invoices/${encodeURIComponent(invoice.id)}/file?companyId=${encodeURIComponent(invoice.companyId)}`
+      );
+      setAuthorizedUrl(url);
+      if (invoice.sourceType === 'pdf') {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${invoice.invoiceNumber || invoice.id}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+    } catch (err) {
+      setFileError(err instanceof Error ? err.message : 'Could not open the original file.');
+    } finally {
+      setOpeningFile(false);
+    }
+  };
+
   if (showSessionImage) {
     return (
-      <img
-        src={invoice.sessionPreviewUrl}
-        alt={`${invoice.supplierName} invoice`}
-        onError={() => setImageFailed(true)}
-        className="w-full rounded-md border border-outline-subtle object-contain bg-surface-container max-h-[680px]"
-      />
+      <div className="flex flex-col gap-sm">
+        <img
+          src={previewUrl}
+          alt={`${invoice.supplierName || 'Supplier'} invoice`}
+          onError={() => setImageFailed(true)}
+          className="w-full rounded-md border border-outline-subtle object-contain bg-surface-container max-h-[680px]"
+        />
+      </div>
     );
   }
 
   return (
     <div
       className="w-full rounded-md border border-outline-subtle bg-[#FFFCF5] text-[#222938] p-md sm:p-lg flex flex-col gap-md overflow-hidden"
-      aria-label={`${invoice.supplierName} extracted invoice details`}
+      aria-label={`${invoice.supplierName || 'Supplier'} extracted invoice details`}
     >
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-sm border-b-2 border-[#222938] pb-md">
         <div className="flex flex-col gap-xs min-w-0">
           <span className="font-headline text-title-md text-[#222938] break-words">
-            {invoice.supplierName}
+            {invoice.supplierName || 'Supplier name missing'}
           </span>
           <span className="text-label-sm text-[#4B5568]">
             {invoice.supplierGstin ? `GSTIN: ${invoice.supplierGstin}` : 'INVOICE'}
@@ -64,9 +94,9 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
                 <span className="font-semibold text-[#222938] break-words">
                   {item.description}
                 </span>
-                {item.rate !== '-' && (
+                {item.unitPricePaise > 0 && (
                   <span className="text-label-sm text-[#4B5568] tabular-nums break-words">
-                    Rate: {item.rate}
+                    Rate: {formatPaise(item.unitPricePaise, invoice.currencySymbol)}
                   </span>
                 )}
               </div>
@@ -74,7 +104,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
                 {item.qty}
               </span>
               <span className="col-span-5 text-right text-[13px] sm:text-body-md tabular-nums font-semibold text-[#222938] whitespace-nowrap overflow-hidden text-ellipsis">
-                {item.amount}
+                {formatPaise(item.amountPaise, invoice.currencySymbol)}
               </span>
             </div>
           ))
@@ -86,26 +116,50 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
       </div>
 
       <div className="flex flex-col gap-xs pt-xs text-body-md tabular-nums">
-        {invoice.subtotalAmount > 0 && (
+        {invoice.subtotalPaise > 0 && (
           <div className="flex justify-between gap-md text-[#4B5568]">
             <span className="shrink-0">Subtotal</span>
             <span className="text-right break-words min-w-0">
-              {formatMoney(invoice.subtotalAmount, invoice.currencySymbol)}
+              {formatPaise(invoice.subtotalPaise, invoice.currencySymbol)}
             </span>
           </div>
         )}
-        {invoice.taxAmount > 0 && (
+        {invoice.cgstPaise > 0 && (
           <div className="flex justify-between gap-md text-[#4B5568]">
-            <span className="shrink-0">{invoice.taxLabel || 'GST'}</span>
+            <span className="shrink-0">CGST</span>
             <span className="text-right break-words min-w-0">
-              {formatMoney(invoice.taxAmount, invoice.currencySymbol)}
+              {formatPaise(invoice.cgstPaise, invoice.currencySymbol)}
+            </span>
+          </div>
+        )}
+        {invoice.sgstPaise > 0 && (
+          <div className="flex justify-between gap-md text-[#4B5568]">
+            <span className="shrink-0">SGST</span>
+            <span className="text-right break-words min-w-0">
+              {formatPaise(invoice.sgstPaise, invoice.currencySymbol)}
+            </span>
+          </div>
+        )}
+        {invoice.igstPaise > 0 && (
+          <div className="flex justify-between gap-md text-[#4B5568]">
+            <span className="shrink-0">IGST</span>
+            <span className="text-right break-words min-w-0">
+              {formatPaise(invoice.igstPaise, invoice.currencySymbol)}
+            </span>
+          </div>
+        )}
+        {invoice.taxPaise > 0 && invoice.cgstPaise === 0 && invoice.sgstPaise === 0 && invoice.igstPaise === 0 && (
+          <div className="flex justify-between gap-md text-[#4B5568]">
+            <span className="shrink-0">GST{invoice.taxRate > 0 ? ` (${invoice.taxRate}%)` : ''}</span>
+            <span className="text-right break-words min-w-0">
+              {formatPaise(invoice.taxPaise, invoice.currencySymbol)}
             </span>
           </div>
         )}
         <div className="flex flex-wrap justify-between items-baseline gap-x-md gap-y-xs pt-sm mt-xs border-t-2 border-[#222938] font-headline text-title-md text-[#222938]">
           <span>Total</span>
           <span className="tabular-nums text-right max-w-full break-words">
-            {formatMoney(invoice.totalAmount, invoice.currencySymbol)}
+            {formatPaise(invoice.totalPaise, invoice.currencySymbol)}
           </span>
         </div>
       </div>
@@ -118,15 +172,24 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
         </div>
       )}
 
-      {invoice.sourceType === 'pdf' && invoice.sessionPreviewUrl && (
-        <a
-          href={invoice.sessionPreviewUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-label-sm font-label text-[#26324A] underline underline-offset-4 self-start"
-        >
-          Open original PDF
-        </a>
+      {invoice.storagePath && (
+        <div className="flex flex-col gap-xs">
+          <button
+            type="button"
+            disabled={openingFile}
+            onClick={() => void handleOpenOriginal()}
+            className="text-label-sm font-label text-[#26324A] underline underline-offset-4 self-start disabled:opacity-60"
+          >
+            {openingFile
+              ? 'Loading file...'
+              : invoice.sourceType === 'pdf'
+                ? 'Download original PDF'
+                : 'Load original invoice photo'}
+          </button>
+          {fileError && (
+            <p className="text-label-sm text-status-serious">{fileError}</p>
+          )}
+        </div>
       )}
     </div>
   );

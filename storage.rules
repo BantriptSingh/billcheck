@@ -1,0 +1,31 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedMember(companyId) {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        firestore.exists(/databases/(default)/documents/companies/$(companyId)/members/$(request.auth.uid));
+    }
+
+    function isWriterMember(companyId) {
+      return isVerifiedMember(companyId) &&
+        firestore.get(/databases/(default)/documents/companies/$(companyId)/members/$(request.auth.uid)).data.role in ['owner', 'reviewer'];
+    }
+
+    match /companies/{companyId}/invoices/{invoiceId}/{fileName} {
+      allow read: if isVerifiedMember(companyId);
+      allow create: if isWriterMember(companyId) &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf'
+        );
+      allow update, delete: if false;
+    }
+  }
+}

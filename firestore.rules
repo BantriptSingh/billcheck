@@ -1,21 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global safety net: default deny
+    // Default deny: all browser writes go through server APIs using firebase-admin
     match /{document=**} {
       allow read, write: if false;
-    }
-
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
     }
 
     function isSignedIn() {
@@ -30,501 +18,86 @@ service cloud.firestore {
       return request.auth.token.email.lower();
     }
 
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isMember(companyId) {
       return isVerifiedUser() &&
+        isValidId(companyId) &&
         exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
     }
 
-    function getMemberRole(companyId) {
-      return get(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)).data.role;
-    }
-
-    function isCompanyOwner(companyId) {
-      return isMember(companyId) && getMemberRole(companyId) == 'owner';
-    }
-
-    function isCompanyWriter(companyId) {
-      return isMember(companyId) && (getMemberRole(companyId) == 'owner' || getMemberRole(companyId) == 'reviewer');
-    }
-
-    function isValidEmail(email) {
-      return email is string && email.size() >= 3 && email.size() <= 254 && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
-    }
-
-    function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'companyId', 'role', 'theme', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'companyId', 'role', 'theme', 'createdAt', 'updatedAt']) &&
-        isValidId(data.uid) &&
-        data.uid == request.auth.uid &&
-        isValidEmail(data.email) &&
-        data.displayName is string && data.displayName.size() <= 120 &&
-        data.companyId is string && data.companyId.size() <= 128 &&
-        (data.companyId == '' || isValidId(data.companyId)) &&
-        data.role in ['owner', 'reviewer', 'viewer', 'none'] &&
-        data.theme in ['clear', 'genz'] &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidCompany(data) {
-      return data.keys().hasAll([
-          'id', 'name', 'ownerUid', 'gstin',
-          'roundingTolerance', 'priceTolerancePct', 'highValueThreshold',
-          'requireOwnerForBankChange', 'defaultGstRate', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'name', 'ownerUid', 'gstin',
-          'roundingTolerance', 'priceTolerancePct', 'highValueThreshold',
-          'requireOwnerForBankChange', 'defaultGstRate', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
-        isValidId(data.ownerUid) &&
-        data.gstin is string && data.gstin.size() <= 15 &&
-        data.roundingTolerance is number && data.roundingTolerance >= 0 && data.roundingTolerance <= 500 &&
-        data.priceTolerancePct is number && data.priceTolerancePct >= 0 && data.priceTolerancePct <= 25 &&
-        data.highValueThreshold is number && data.highValueThreshold >= 0 && data.highValueThreshold <= 1000000000 &&
-        data.requireOwnerForBankChange is bool &&
-        data.defaultGstRate is number && data.defaultGstRate >= 0 && data.defaultGstRate <= 28 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidMember(data) {
-      return data.keys().hasAll(['uid', 'companyId', 'email', 'displayName', 'role', 'invitedBy', 'inviteId', 'joinedAt']) &&
-        data.keys().hasOnly(['uid', 'companyId', 'email', 'displayName', 'role', 'invitedBy', 'inviteId', 'joinedAt']) &&
-        isValidId(data.uid) &&
-        isValidId(data.companyId) &&
-        isValidEmail(data.email) &&
-        data.displayName is string && data.displayName.size() <= 120 &&
-        data.role in ['owner', 'reviewer', 'viewer'] &&
-        isValidId(data.invitedBy) &&
-        data.inviteId is string && data.inviteId.size() <= 128 &&
-        data.joinedAt is timestamp;
-    }
-
-    function isValidInvite(data) {
-      return data.keys().hasAll(['id', 'companyId', 'companyName', 'email', 'role', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'companyId', 'companyName', 'email', 'role', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
-        isValidId(data.id) &&
-        isValidId(data.companyId) &&
-        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
-        isValidEmail(data.email) &&
-        data.role in ['owner', 'reviewer', 'viewer'] &&
-        data.status in ['pending', 'accepted', 'revoked'] &&
-        isValidId(data.createdBy) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidSupplier(data) {
-      return data.keys().hasAll([
-          'id', 'companyId', 'name', 'normalizedName', 'gstin',
-          'bankName', 'bankAccountLast4', 'bankAccountHash', 'bankIfsc',
-          'bankConfirmedBy', 'bankConfirmedNote', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'companyId', 'name', 'normalizedName', 'gstin',
-          'bankName', 'bankAccountLast4', 'bankAccountHash', 'bankIfsc',
-          'bankConfirmedBy', 'bankConfirmedNote', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        isValidId(data.companyId) &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
-        data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 160 &&
-        data.gstin is string && data.gstin.size() <= 15 &&
-        data.bankName is string && data.bankName.size() <= 100 &&
-        data.bankAccountLast4 is string && data.bankAccountLast4.size() <= 8 &&
-        data.bankAccountHash is string && data.bankAccountHash.size() <= 128 &&
-        data.bankIfsc is string && data.bankIfsc.size() <= 16 &&
-        data.bankConfirmedBy is string && data.bankConfirmedBy.size() <= 128 &&
-        data.bankConfirmedNote is string && data.bankConfirmedNote.size() <= 300 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidOrder(data) {
-      return data.keys().hasAll([
-          'id', 'companyId', 'poNumber', 'supplierName', 'normalizedSupplier',
-          'itemDescription', 'orderedQty', 'receivedQty', 'unitPrice', 'gstRate',
-          'createdBy', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'companyId', 'poNumber', 'supplierName', 'normalizedSupplier',
-          'itemDescription', 'orderedQty', 'receivedQty', 'unitPrice', 'gstRate',
-          'createdBy', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        isValidId(data.companyId) &&
-        data.poNumber is string && data.poNumber.size() <= 64 &&
-        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 160 &&
-        data.normalizedSupplier is string && data.normalizedSupplier.size() >= 1 && data.normalizedSupplier.size() <= 160 &&
-        data.itemDescription is string && data.itemDescription.size() >= 1 && data.itemDescription.size() <= 240 &&
-        data.orderedQty is number && data.orderedQty >= 0 && data.orderedQty <= 100000000 &&
-        data.receivedQty is number && data.receivedQty >= 0 && data.receivedQty <= 100000000 &&
-        data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000000 &&
-        data.gstRate is number && data.gstRate >= 0 && data.gstRate <= 28 &&
-        isValidId(data.createdBy) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidInvoice(data) {
-      return data.keys().hasAll([
-          'id', 'companyId', 'uploadedBy', 'sourceType', 'supplierName', 'normalizedSupplier',
-          'supplierGstin', 'invoiceNumber', 'normalizedInvoiceNumber', 'poNumber', 'invoiceDate',
-          'currencySymbol', 'subtotalAmount', 'taxAmount', 'taxRate', 'taxLabel', 'totalAmount',
-          'extraAmount', 'bankName', 'bankAccountLast4', 'bankAccountHash', 'bankIfsc',
-          'bankChangeConfirmed', 'severity', 'issueType', 'shortSummary', 'headline', 'headlineNote',
-          'comparisonTitle', 'expectedLabel', 'expectedValue', 'actualLabel', 'actualValue',
-          'linkedOrderId', 'checkedItems', 'notCheckedItems', 'lineItems', 'emailDraft',
-          'status', 'handledBy', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'companyId', 'uploadedBy', 'sourceType', 'supplierName', 'normalizedSupplier',
-          'supplierGstin', 'invoiceNumber', 'normalizedInvoiceNumber', 'poNumber', 'invoiceDate',
-          'currencySymbol', 'subtotalAmount', 'taxAmount', 'taxRate', 'taxLabel', 'totalAmount',
-          'extraAmount', 'bankName', 'bankAccountLast4', 'bankAccountHash', 'bankIfsc',
-          'bankChangeConfirmed', 'severity', 'issueType', 'shortSummary', 'headline', 'headlineNote',
-          'comparisonTitle', 'expectedLabel', 'expectedValue', 'actualLabel', 'actualValue',
-          'linkedOrderId', 'checkedItems', 'notCheckedItems', 'lineItems', 'emailDraft',
-          'status', 'handledBy', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        isValidId(data.companyId) &&
-        isValidId(data.uploadedBy) &&
-        data.sourceType in ['camera', 'photo', 'pdf'] &&
-        data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 160 &&
-        data.normalizedSupplier is string && data.normalizedSupplier.size() >= 1 && data.normalizedSupplier.size() <= 160 &&
-        data.supplierGstin is string && data.supplierGstin.size() <= 15 &&
-        data.invoiceNumber is string && data.invoiceNumber.size() <= 80 &&
-        data.normalizedInvoiceNumber is string && data.normalizedInvoiceNumber.size() <= 80 &&
-        data.poNumber is string && data.poNumber.size() <= 64 &&
-        data.invoiceDate is string && data.invoiceDate.size() <= 40 &&
-        data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 8 &&
-        data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 100000000000 &&
-        data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000000000 &&
-        data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50 &&
-        data.taxLabel is string && data.taxLabel.size() <= 40 &&
-        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000000 &&
-        data.extraAmount is number && data.extraAmount >= 0 && data.extraAmount <= 100000000000 &&
-        data.bankName is string && data.bankName.size() <= 100 &&
-        data.bankAccountLast4 is string && data.bankAccountLast4.size() <= 8 &&
-        data.bankAccountHash is string && data.bankAccountHash.size() <= 128 &&
-        data.bankIfsc is string && data.bankIfsc.size() <= 16 &&
-        data.bankChangeConfirmed is bool &&
-        data.severity in ['ok', 'check', 'serious'] &&
-        data.issueType in ['Price', 'Quantity', 'GST', 'GSTIN', 'Duplicate', 'Bank change', 'Math', 'None'] &&
-        data.shortSummary is string && data.shortSummary.size() <= 180 &&
-        data.headline is string && data.headline.size() <= 240 &&
-        data.headlineNote is string && data.headlineNote.size() <= 240 &&
-        data.comparisonTitle is string && data.comparisonTitle.size() <= 180 &&
-        data.expectedLabel is string && data.expectedLabel.size() <= 80 &&
-        data.expectedValue is string && data.expectedValue.size() <= 120 &&
-        data.actualLabel is string && data.actualLabel.size() <= 80 &&
-        data.actualValue is string && data.actualValue.size() <= 120 &&
-        data.linkedOrderId is string && data.linkedOrderId.size() <= 128 &&
-        data.checkedItems is list && data.checkedItems.size() <= 12 &&
-        (data.checkedItems.size() == 0 || data.checkedItems[0] is map) &&
-        data.notCheckedItems is list && data.notCheckedItems.size() <= 10 &&
-        (data.notCheckedItems.size() == 0 || data.notCheckedItems[0] is map) &&
-        data.lineItems is list && data.lineItems.size() <= 50 &&
-        (data.lineItems.size() == 0 || data.lineItems[0] is map) &&
-        data.emailDraft is string && data.emailDraft.size() <= 3000 &&
-        data.status in ['pending', 'approved', 'sent_back'] &&
-        data.handledBy is string && data.handledBy.size() <= 128 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    // /users/{userId}: strictly owner-only PII isolation
+    // Users can read only their own profile and update ONLY their own theme
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
       allow list: if false;
-      allow create: if isVerifiedUser() &&
-        isValidId(userId) &&
-        request.auth.uid == userId &&
-        isValidUserProfile(incoming()) &&
-        incoming().email.lower() == authEmailLower() &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          (incoming().companyId == '' && incoming().role == 'none') ||
-          (
-            isValidId(incoming().companyId) &&
-            existsAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)) &&
-            getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)).data.role == incoming().role
-          )
-        );
+      allow create: if false;
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
-        isValidUserProfile(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'displayName', 'updatedAt']) ||
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'role', 'updatedAt']) &&
-            isValidId(incoming().companyId) &&
-            existsAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)) &&
-            getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)/members/$(request.auth.uid)).data.role == incoming().role
-          )
-        );
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['theme']) &&
+        request.resource.data.theme in ['clear', 'genz'];
       allow delete: if false;
     }
 
-    // /invites/{inviteId}: email-based team invites
+    // Invites: readable by invited user or members of that company; all writes are server-only
     match /invites/{inviteId} {
       allow get: if isVerifiedUser() && isValidId(inviteId) && (
-        existing().email == authEmailLower() ||
-        isMember(existing().companyId)
+        resource.data.email == authEmailLower() ||
+        isMember(resource.data.companyId)
       );
       allow list: if isVerifiedUser() && (
         resource.data.email == authEmailLower() ||
         isMember(resource.data.companyId)
       );
-      allow create: if isVerifiedUser() &&
-        isValidId(inviteId) &&
-        isValidInvite(incoming()) &&
-        incoming().id == inviteId &&
-        incoming().createdBy == request.auth.uid &&
-        incoming().status == 'pending' &&
-        incoming().email == incoming().email.lower() &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        isCompanyOwner(incoming().companyId);
-      allow update: if isVerifiedUser() &&
-        isValidId(inviteId) &&
-        isValidInvite(incoming()) &&
-        incoming().id == existing().id &&
-        incoming().companyId == existing().companyId &&
-        incoming().email == existing().email &&
-        incoming().role == existing().role &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        existing().status == 'pending' &&
-        (
-          (
-            existing().email == authEmailLower() &&
-            incoming().status == 'accepted' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-            existsAfter(/databases/$(database)/documents/companies/$(existing().companyId)/members/$(request.auth.uid))
-          ) ||
-          (
-            isCompanyOwner(existing().companyId) &&
-            incoming().status == 'revoked' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(inviteId) && isCompanyOwner(existing().companyId);
+      allow write: if false;
     }
 
-    // /companies/{companyId}
+    // Companies: members may read ONLY their own company; ALL writes are server-only
     match /companies/{companyId} {
-      allow get: if isValidId(companyId) && isMember(companyId);
+      allow get: if isMember(companyId);
       allow list: if false;
-      allow create: if isVerifiedUser() &&
-        isValidId(companyId) &&
-        isValidCompany(incoming()) &&
-        incoming().id == companyId &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
-      allow update: if isValidId(companyId) &&
-        isValidCompany(incoming()) &&
-        isCompanyOwner(companyId) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'gstin', 'roundingTolerance', 'priceTolerancePct',
-          'highValueThreshold', 'requireOwnerForBankChange', 'defaultGstRate', 'updatedAt'
-        ]);
-      allow delete: if false;
+      allow write: if false;
 
-      // /companies/{companyId}/members/{memberUid}
       match /members/{memberUid} {
-        allow get: if isValidId(companyId) && isValidId(memberUid) && isMember(companyId);
-        allow list: if isMember(companyId);
-        allow create: if isVerifiedUser() &&
-          isValidId(companyId) &&
-          isValidId(memberUid) &&
-          isValidMember(incoming()) &&
-          incoming().uid == memberUid &&
-          incoming().companyId == companyId &&
-          incoming().joinedAt == request.time &&
-          (
-            (
-              memberUid == request.auth.uid &&
-              incoming().role == 'owner' &&
-              incoming().invitedBy == request.auth.uid &&
-              incoming().inviteId == '' &&
-              incoming().email.lower() == authEmailLower() &&
-              !exists(/databases/$(database)/documents/companies/$(companyId)) &&
-              existsAfter(/databases/$(database)/documents/companies/$(companyId)) &&
-              getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerUid == request.auth.uid
-            ) ||
-            (
-              memberUid == request.auth.uid &&
-              incoming().email.lower() == authEmailLower() &&
-              isValidId(incoming().inviteId) &&
-              exists(/databases/$(database)/documents/companies/$(companyId)) &&
-              exists(/databases/$(database)/documents/invites/$(incoming().inviteId)) &&
-              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending' &&
-              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == authEmailLower() &&
-              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.companyId == companyId &&
-              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == incoming().role &&
-              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.createdBy == incoming().invitedBy &&
-              getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'accepted'
-            )
-          );
-        allow update: if isValidId(companyId) &&
-          isValidId(memberUid) &&
-          isValidMember(incoming()) &&
-          isCompanyOwner(companyId) &&
-          memberUid != request.auth.uid &&
-          incoming().uid == existing().uid &&
-          incoming().companyId == existing().companyId &&
-          incoming().email == existing().email &&
-          incoming().invitedBy == existing().invitedBy &&
-          incoming().inviteId == existing().inviteId &&
-          incoming().joinedAt == existing().joinedAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName']);
-        allow delete: if isValidId(companyId) && isValidId(memberUid) && isCompanyOwner(companyId) && memberUid != request.auth.uid;
+        allow get, list: if isMember(companyId);
+        allow write: if false;
       }
 
-      // /companies/{companyId}/suppliers/{supplierId}
       match /suppliers/{supplierId} {
-        allow get: if isValidId(companyId) && isValidId(supplierId) && isMember(companyId);
-        allow list: if isMember(companyId);
-        allow create: if isValidId(companyId) &&
-          isValidId(supplierId) &&
-          isValidSupplier(incoming()) &&
-          isCompanyWriter(companyId) &&
-          incoming().id == supplierId &&
-          incoming().companyId == companyId &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(companyId) &&
-          isValidId(supplierId) &&
-          isValidSupplier(incoming()) &&
-          incoming().id == existing().id &&
-          incoming().companyId == existing().companyId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            (
-              isCompanyOwner(companyId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'normalizedName', 'gstin', 'bankName', 'bankAccountLast4',
-                'bankAccountHash', 'bankIfsc', 'bankConfirmedBy', 'bankConfirmedNote', 'updatedAt'
-              ])
-            ) ||
-            (
-              isCompanyWriter(companyId) &&
-              incoming().bankAccountHash == existing().bankAccountHash &&
-              incoming().bankIfsc == existing().bankIfsc &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'normalizedName', 'gstin', 'updatedAt'])
-            )
-          );
-        allow delete: if isValidId(companyId) && isValidId(supplierId) && isCompanyOwner(companyId);
+        allow get, list: if isMember(companyId);
+        allow write: if false;
       }
 
-      // /companies/{companyId}/orders/{orderId}
       match /orders/{orderId} {
-        allow get: if isValidId(companyId) && isValidId(orderId) && isMember(companyId);
-        allow list: if isMember(companyId);
-        allow create: if isValidId(companyId) &&
-          isValidId(orderId) &&
-          isValidOrder(incoming()) &&
-          isCompanyWriter(companyId) &&
-          incoming().id == orderId &&
-          incoming().companyId == companyId &&
-          incoming().createdBy == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(companyId) &&
-          isValidId(orderId) &&
-          isValidOrder(incoming()) &&
-          isCompanyWriter(companyId) &&
-          incoming().id == existing().id &&
-          incoming().companyId == existing().companyId &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'poNumber', 'supplierName', 'normalizedSupplier',
-            'itemDescription', 'orderedQty', 'receivedQty', 'unitPrice', 'gstRate', 'updatedAt'
-          ]);
-        allow delete: if isValidId(companyId) && isValidId(orderId) && isCompanyOwner(companyId);
+        allow get, list: if isMember(companyId);
+        allow write: if false;
       }
 
-      // /companies/{companyId}/invoices/{invoiceId}
+      match /deliveries/{deliveryId} {
+        allow get, list: if isMember(companyId);
+        allow write: if false;
+      }
+
       match /invoices/{invoiceId} {
-        allow get: if isValidId(companyId) && isValidId(invoiceId) && isMember(companyId);
-        allow list: if isMember(companyId);
-        allow create: if isValidId(companyId) &&
-          isValidId(invoiceId) &&
-          isValidInvoice(incoming()) &&
-          isCompanyWriter(companyId) &&
-          incoming().id == invoiceId &&
-          incoming().companyId == companyId &&
-          incoming().uploadedBy == request.auth.uid &&
-          incoming().status == 'pending' &&
-          incoming().bankChangeConfirmed == false &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(companyId) &&
-          isValidId(invoiceId) &&
-          isValidInvoice(incoming()) &&
-          isCompanyWriter(companyId) &&
-          incoming().id == existing().id &&
-          incoming().companyId == existing().companyId &&
-          incoming().uploadedBy == existing().uploadedBy &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            // Action: Approve or Send Back (only owners can approve unconfirmed bank changes when required)
-            (
-              existing().status == 'pending' &&
-              incoming().status in ['approved', 'sent_back'] &&
-              incoming().handledBy == request.auth.uid &&
-              (
-                incoming().status != 'approved' ||
-                existing().issueType != 'Bank change' ||
-                existing().bankChangeConfirmed == true ||
-                get(/databases/$(database)/documents/companies/$(companyId)).data.requireOwnerForBankChange == false ||
-                isCompanyOwner(companyId)
-              ) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'handledBy', 'emailDraft', 'updatedAt'])
-            ) ||
-            // Action: Re-check after linking order (cannot bypass an unconfirmed bank change alert)
-            (
-              (existing().issueType != 'Bank change' || existing().bankChangeConfirmed == true || incoming().issueType == 'Bank change') &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'linkedOrderId', 'severity', 'issueType', 'extraAmount',
-                'shortSummary', 'headline', 'headlineNote',
-                'comparisonTitle', 'expectedLabel', 'expectedValue', 'actualLabel', 'actualValue',
-                'checkedItems', 'notCheckedItems', 'emailDraft', 'updatedAt'
-              ])
-            ) ||
-            // Action: Owner confirms bank account change
-            (
-              isCompanyOwner(companyId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'bankChangeConfirmed', 'severity', 'issueType',
-                'shortSummary', 'headline', 'headlineNote',
-                'checkedItems', 'notCheckedItems', 'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(companyId) && isValidId(invoiceId) && isCompanyOwner(companyId);
+        allow get, list: if isMember(companyId);
+        allow write: if false;
+      }
+
+      // Immutable audit log: members can read, NOBODY can edit or delete from browser
+      match /auditLogs/{logId} {
+        allow get, list: if isMember(companyId);
+        allow write: if false;
+      }
+
+      // Server-only internal collections
+      match /uniqueApprovals/{key} {
+        allow read, write: if false;
+      }
+
+      match /aiUsage/{dayKey} {
+        allow read, write: if false;
       }
     }
   }
