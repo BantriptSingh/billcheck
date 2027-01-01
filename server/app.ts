@@ -29,13 +29,30 @@ import {
   verifyBearerUser,
   type AuthenticatedCaller,
 } from './firebaseAdmin.js';
-import { assertValidCompanyStoragePath, validateInvoiceBuffer } from './fileValidation.js';
+import {
+  ALLOWED_INVOICE_MIMES,
+  assertValidCompanyStoragePath,
+  FileValidationError,
+  MAX_INVOICE_FILE_BYTES,
+  validateInvoiceBuffer,
+} from './fileValidation.js';
+import {
+  assertInvoiceMutable,
+  assertSendBackAllowed,
+  HttpGuardError,
+  isInvoiceCheckingStuck,
+  normalizeRequestKey,
+} from './guards.js';
 import { extractInvoiceWithGemini } from './geminiExtractor.js';
 import { writeAuditLog, writeAuditLogInTx } from './audit.js';
 
 interface AuthedRequest extends Request {
   caller?: AuthenticatedCaller;
 }
+
+const SIGNED_UPLOAD_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const DEFAULT_PAGE_SIZE = 25;
+const MAX_PAGE_SIZE = 100;
 
 function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -44,6 +61,29 @@ function makeId(prefix: string): string {
 function safeId(raw: unknown): string {
   const s = String(raw || '').trim();
   return /^[a-zA-Z0-9_-]{1,128}$/.test(s) ? s : '';
+}
+
+function sanitizeFileName(name: string, mimeType: string): string {
+  const fallbackExt =
+    mimeType === 'application/pdf'
+      ? 'pdf'
+      : mimeType.includes('png')
+        ? 'png'
+        : mimeType.includes('webp')
+          ? 'webp'
+          : mimeType.includes('heic') || mimeType.includes('heif')
+            ? 'heic'
+            : 'jpg';
+  const base = String(name || `invoice.${fallbackExt}`)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return base || `invoice.${fallbackExt}`;
+}
+
+function getRequestKey(req: Request): string {
+  return normalizeRequestKey(req.headers['idempotency-key'] || req.body?.requestKey);
 }
 
 function normalizeSettings(data: Record<string, unknown> | undefined): CompanySettingsV2 {
@@ -121,14 +161,39 @@ async function queryDuplicateCandidates(
   return Array.from(map.values());
 }
 
-function buildUniqueApprovalKey(supplierId: string, normSupplier: string, financialYear: string, normInvNo: string): string {
+function buildUniqueApprovalKey(
+  supplierId: string,
+  normSupplier: string,
+  financialYear: string,
+  normInvNo: string
+): string {
   const supKey = (supplierId || normSupplier || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
   const fyKey = financialYear.replace(/[^a-zA-Z0-9_-]/g, '_');
   const invKey = (normInvNo || 'missing').replace(/[^a-zA-Z0-9_-]/g, '_');
   return `${supKey}__${fyKey}__${invKey}`.slice(0, 128);
 }
 
+function buildUniqueOrderKey(
+  supplierId: string,
+  supplierGstin: string,
+  supplierName: string,
+  poNumber: string
+): string {
+  const supRaw = supplierId || supplierGstin.toUpperCase() || normalizeSupplierName(supplierName) || 'unknown';
+  const poRaw = normalizeInvoiceNumber(poNumber);
+  if (!poRaw) return '';
+  return `${supRaw.replace(/[^a-zA-Z0-9_-]/g, '_')}__${poRaw}`.slice(0, 128);
+}
+
+function getBucket() {
+  return STORAGE_BUCKET ? getAdminStorage().bucket(STORAGE_BUCKET) : getAdminStorage().bucket();
+}
+
 function handleError(res: Response, err: unknown): void {
+  if (err instanceof FileValidationError || err instanceof HttpGuardError) {
+    res.status(err.statusCode).json({ error: err.message });
+    return;
+  }
   const msg = err instanceof Error ? err.message : '';
   if (msg === 'BANK_HMAC_SECRET_MISSING') {
     res.status(503).json({ error: 'Server secret BANK_HMAC_SECRET is not configured yet.' });
@@ -144,6 +209,12 @@ function handleError(res: Response, err: unknown): void {
     });
     return;
   }
+  if (msg.includes('Cannot sign data without') || msg.includes('signBlob')) {
+    res.status(503).json({
+      error: 'Signed upload URLs require a service account key with signing permission (FIREBASE_SERVICE_ACCOUNT_JSON).',
+    });
+    return;
+  }
   // Never log invoice or bank details
   console.error('API error:', err instanceof Error ? err.name : 'UnknownError');
   res.status(500).json({ error: 'The server could not finish this request. Please try again.' });
@@ -152,7 +223,6 @@ function handleError(res: Response, err: unknown): void {
 export function createApiApp(): express.Express {
   const app = express();
 
-  // Security headers (frameguard off so AI Studio preview iframe works)
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -162,7 +232,6 @@ export function createApiApp(): express.Express {
   );
   app.use(express.json({ limit: '2mb' }));
 
-  // Auth middleware for all /api/* routes
   const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
     try {
       const caller = await verifyBearerUser(req.headers.authorization);
@@ -181,12 +250,13 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
-  // 1. Create company + owner + audit log atomically
+  // 1. Create company + owner + audit log (idempotent via requestKey)
   app.post('/api/companies', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
       const name = String(req.body?.name || '').trim().slice(0, 120);
       const gstin = String(req.body?.gstin || '').trim().toUpperCase().slice(0, 15);
+      const reqKey = getRequestKey(req);
       if (!name) {
         res.status(400).json({ error: 'Please enter your company or shop name.' });
         return;
@@ -222,7 +292,18 @@ export function createApiApp(): express.Express {
         joinedAt: now,
       };
 
+      let replayPayload: Record<string, unknown> | null = null;
       await db.runTransaction(async (tx) => {
+        const idemRef = reqKey
+          ? db.collection('idempotencyKeys').doc(`co_${caller.uid}_${reqKey}`.slice(0, 128))
+          : null;
+        if (idemRef) {
+          const idemSnap = await tx.get(idemRef);
+          if (idemSnap.exists) {
+            replayPayload = idemSnap.data()?.response as Record<string, unknown>;
+            return;
+          }
+        }
         const userRef = db.collection('users').doc(caller.uid);
         const userSnap = await tx.get(userRef);
         tx.set(db.collection('companies').doc(companyId), company);
@@ -249,21 +330,33 @@ export function createApiApp(): express.Express {
           targetId: companyId,
           summary: `Created company ${name}`,
         });
+        if (idemRef) {
+          tx.create(idemRef, {
+            uid: caller.uid,
+            response: { company, member },
+            createdAt: now,
+          });
+        }
       });
 
+      if (replayPayload) {
+        res.status(200).json(replayPayload);
+        return;
+      }
       res.status(201).json({ company, member });
     } catch (err) {
       handleError(res, err);
     }
   });
 
-  // 2. Team Invites
+  // 2. Team Invites (idempotent via requestKey)
   app.post('/api/invites', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
       const companyId = safeId(req.body?.companyId);
       const email = String(req.body?.email || '').trim().toLowerCase();
       const role = req.body?.role as MemberRole;
+      const reqKey = getRequestKey(req);
       if (!companyId || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !['owner', 'reviewer', 'viewer'].includes(role)) {
         res.status(400).json({ error: 'Please provide a valid email address and role.' });
         return;
@@ -293,7 +386,19 @@ export function createApiApp(): express.Express {
         createdAt: now,
         updatedAt: now,
       };
+
+      let replayPayload: Record<string, unknown> | null = null;
       await db.runTransaction(async (tx) => {
+        const idemRef = reqKey
+          ? db.collection('companies').doc(companyId).collection('idempotencyKeys').doc(`invt_${reqKey}`.slice(0, 128))
+          : null;
+        if (idemRef) {
+          const idemSnap = await tx.get(idemRef);
+          if (idemSnap.exists) {
+            replayPayload = idemSnap.data()?.response as Record<string, unknown>;
+            return;
+          }
+        }
         tx.set(db.collection('invites').doc(inviteId), invite);
         writeAuditLogInTx(tx, db, {
           companyId,
@@ -303,7 +408,15 @@ export function createApiApp(): express.Express {
           targetId: inviteId,
           summary: `Invited ${email} as ${role}`,
         });
+        if (idemRef) {
+          tx.create(idemRef, { response: { invite }, createdAt: now });
+        }
       });
+
+      if (replayPayload) {
+        res.status(200).json(replayPayload);
+        return;
+      }
       res.status(201).json({ invite });
     } catch (err) {
       handleError(res, err);
@@ -325,15 +438,11 @@ export function createApiApp(): express.Express {
       await db.runTransaction(async (tx) => {
         const invRef = db.collection('invites').doc(inviteId);
         const invSnap = await tx.get(invRef);
-        if (!invSnap.exists) {
-          throw new Error('INVITE_NOT_FOUND');
-        }
+        if (!invSnap.exists) throw new HttpGuardError(404, 'Invite not found.');
         const inv = invSnap.data()!;
-        if (inv.status !== 'pending') {
-          throw new Error('INVITE_NOT_PENDING');
-        }
+        if (inv.status !== 'pending') throw new HttpGuardError(409, 'This invite is no longer active.');
         if (String(inv.email || '').toLowerCase() !== caller.email) {
-          throw new Error('INVITE_EMAIL_MISMATCH');
+          throw new HttpGuardError(403, 'This invite belongs to a different email address.');
         }
         joinedCompanyId = String(inv.companyId);
         tx.update(invRef, { status: 'accepted', updatedAt: now });
@@ -371,19 +480,6 @@ export function createApiApp(): express.Express {
 
       res.json({ companyId: joinedCompanyId });
     } catch (err) {
-      const m = err instanceof Error ? err.message : '';
-      if (m === 'INVITE_NOT_FOUND') {
-        res.status(404).json({ error: 'Invite not found.' });
-        return;
-      }
-      if (m === 'INVITE_NOT_PENDING') {
-        res.status(409).json({ error: 'This invite is no longer active.' });
-        return;
-      }
-      if (m === 'INVITE_EMAIL_MISMATCH') {
-        res.status(403).json({ error: 'This invite belongs to a different email address.' });
-        return;
-      }
       handleError(res, err);
     }
   });
@@ -496,7 +592,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // 3. Company settings (includes allowedGstRates)
+  // 3. Company settings
   app.patch('/api/settings', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -571,11 +667,108 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // 4. Multi-item Orders & separate Deliveries
+  // 4. Paged newest-first list endpoints (with lazy 3-minute stuck checking recovery)
+  app.get('/api/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const caller = req.caller!;
+      const companyId = safeId(req.query.companyId);
+      if (!companyId || !(await getMemberRole(companyId, caller.uid))) {
+        res.status(403).json({ error: 'You do not have access to this company.' });
+        return;
+      }
+      const pageSize = Math.max(
+        1,
+        Math.min(MAX_PAGE_SIZE, Math.round(Number(req.query.limit) || DEFAULT_PAGE_SIZE))
+      );
+      const cursor = String(req.query.cursor || '').trim();
+
+      const db = getAdminDb();
+      let q: FirebaseFirestore.Query = db
+        .collection('companies')
+        .doc(companyId)
+        .collection('invoices')
+        .where('archived', '==', false)
+        .orderBy('createdAt', 'desc')
+        .limit(pageSize + 1);
+      if (cursor) {
+        q = q.startAfter(cursor);
+      }
+      const snap = await q.get();
+      const docs = snap.docs.slice(0, pageSize);
+      const hasMore = snap.docs.length > pageSize;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+
+      const invoices: InvoiceV2[] = [];
+      for (const d of docs) {
+        const inv = d.data() as InvoiceV2;
+        if (isInvoiceCheckingStuck(inv, nowMs)) {
+          const patch = {
+            status: 'needs_check' as const,
+            headline: 'Could not finish checking',
+            headlineNote: 'Checking timed out after 3 minutes. Please upload the invoice again.',
+            shortSummary: 'Could not finish checking',
+            updatedAt: nowIso,
+          };
+          await d.ref.update(patch);
+          await writeAuditLog(db, {
+            companyId,
+            actorUid: 'system',
+            action: 'INVOICE_CHECK_TIMED_OUT',
+            targetType: 'invoice',
+            targetId: inv.id,
+            summary: 'Invoice stayed in checking over 3 minutes',
+          });
+          invoices.push({ ...inv, ...patch });
+        } else {
+          invoices.push(inv);
+        }
+      }
+
+      const nextCursor = hasMore && docs.length > 0 ? String(docs[docs.length - 1].data().createdAt || '') : null;
+      res.json({ invoices, nextCursor, hasMore });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  app.get('/api/orders', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const caller = req.caller!;
+      const companyId = safeId(req.query.companyId);
+      if (!companyId || !(await getMemberRole(companyId, caller.uid))) {
+        res.status(403).json({ error: 'You do not have access to this company.' });
+        return;
+      }
+      const pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.round(Number(req.query.limit) || DEFAULT_PAGE_SIZE)));
+      const cursor = String(req.query.cursor || '').trim();
+      const db = getAdminDb();
+      let q: FirebaseFirestore.Query = db
+        .collection('companies')
+        .doc(companyId)
+        .collection('orders')
+        .orderBy('createdAt', 'desc')
+        .limit(pageSize + 1);
+      if (cursor) q = q.startAfter(cursor);
+      const snap = await q.get();
+      const docs = snap.docs.slice(0, pageSize);
+      const hasMore = snap.docs.length > pageSize;
+      res.json({
+        orders: docs.map((d) => d.data() as OrderV2),
+        nextCursor: hasMore && docs.length > 0 ? String(docs[docs.length - 1].data().createdAt || '') : null,
+        hasMore,
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // 5. Multi-item Orders & Deliveries (idempotent + ONE PO number per supplier)
   app.post('/api/orders', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
       const companyId = safeId(req.body?.companyId);
+      const reqKey = getRequestKey(req);
       const role = await getMemberRole(companyId, caller.uid);
       if (role !== 'owner' && role !== 'reviewer') {
         res.status(403).json({ error: 'Only owners and reviewers can add orders.' });
@@ -604,13 +797,19 @@ export function createApiApp(): express.Express {
 
       const now = new Date().toISOString();
       const orderId = makeId('po');
+      const poNumber = String(req.body?.poNumber || '').trim().slice(0, 64);
+      const supplierId = safeId(req.body?.supplierId);
+      const supplierName = String(req.body?.supplierName || '').trim().slice(0, 160);
+      const supplierGstin = String(req.body?.supplierGstin || '').trim().toUpperCase().slice(0, 15);
+      const uniqueOrderKey = buildUniqueOrderKey(supplierId, supplierGstin, supplierName, poNumber);
+
       const order: OrderV2 = {
         id: orderId,
         companyId,
-        poNumber: String(req.body?.poNumber || '').trim().slice(0, 64),
-        supplierId: safeId(req.body?.supplierId),
-        supplierName: String(req.body?.supplierName || '').trim().slice(0, 160),
-        supplierGstin: String(req.body?.supplierGstin || '').trim().toUpperCase().slice(0, 15),
+        poNumber,
+        supplierId,
+        supplierName,
+        supplierGstin,
         items,
         createdBy: caller.uid,
         createdAt: now,
@@ -618,8 +817,27 @@ export function createApiApp(): express.Express {
       };
 
       const db = getAdminDb();
+      let replayPayload: Record<string, unknown> | null = null;
       await db.runTransaction(async (tx) => {
-        tx.set(db.collection('companies').doc(companyId).collection('orders').doc(orderId), order);
+        const idemRef = reqKey
+          ? db.collection('companies').doc(companyId).collection('idempotencyKeys').doc(`po_${reqKey}`.slice(0, 128))
+          : null;
+        if (idemRef) {
+          const idemSnap = await tx.get(idemRef);
+          if (idemSnap.exists) {
+            replayPayload = idemSnap.data()?.response as Record<string, unknown>;
+            return;
+          }
+        }
+        if (uniqueOrderKey) {
+          const uniqueRef = db.collection('companies').doc(companyId).collection('uniqueOrders').doc(uniqueOrderKey);
+          const uniqueSnap = await tx.get(uniqueRef);
+          if (uniqueSnap.exists) {
+            throw new HttpGuardError(409, `Order number ${poNumber} already exists for this supplier.`);
+          }
+          tx.create(uniqueRef, { key: uniqueOrderKey, orderId, poNumber, createdAt: now });
+        }
+        tx.create(db.collection('companies').doc(companyId).collection('orders').doc(orderId), order);
         writeAuditLogInTx(tx, db, {
           companyId,
           actorUid: caller.uid,
@@ -628,8 +846,15 @@ export function createApiApp(): express.Express {
           targetId: orderId,
           summary: `Created order ${order.poNumber || orderId} with ${items.length} items`,
         });
+        if (idemRef) {
+          tx.create(idemRef, { response: { order }, createdAt: now });
+        }
       });
 
+      if (replayPayload) {
+        res.status(200).json(replayPayload);
+        return;
+      }
       res.status(201).json({ order });
     } catch (err) {
       handleError(res, err);
@@ -641,6 +866,7 @@ export function createApiApp(): express.Express {
       const caller = req.caller!;
       const companyId = safeId(req.body?.companyId);
       const orderId = safeId(req.params.orderId);
+      const reqKey = getRequestKey(req);
       const role = await getMemberRole(companyId, caller.uid);
       if (role !== 'owner' && role !== 'reviewer') {
         res.status(403).json({ error: 'Only owners and reviewers can record deliveries.' });
@@ -667,11 +893,22 @@ export function createApiApp(): express.Express {
       };
 
       const db = getAdminDb();
+      let replayPayload: Record<string, unknown> | null = null;
       await db.runTransaction(async (tx) => {
+        const idemRef = reqKey
+          ? db.collection('companies').doc(companyId).collection('idempotencyKeys').doc(`del_${reqKey}`.slice(0, 128))
+          : null;
+        if (idemRef) {
+          const idemSnap = await tx.get(idemRef);
+          if (idemSnap.exists) {
+            replayPayload = idemSnap.data()?.response as Record<string, unknown>;
+            return;
+          }
+        }
         const orderRef = db.collection('companies').doc(companyId).collection('orders').doc(orderId);
         const orderSnap = await tx.get(orderRef);
-        if (!orderSnap.exists) throw new Error('ORDER_NOT_FOUND');
-        tx.set(db.collection('companies').doc(companyId).collection('deliveries').doc(deliveryId), delivery);
+        if (!orderSnap.exists) throw new HttpGuardError(404, 'Order not found.');
+        tx.create(db.collection('companies').doc(companyId).collection('deliveries').doc(deliveryId), delivery);
         writeAuditLogInTx(tx, db, {
           companyId,
           actorUid: caller.uid,
@@ -680,28 +917,80 @@ export function createApiApp(): express.Express {
           targetId: deliveryId,
           summary: `Recorded delivery for order ${orderId}`,
         });
+        if (idemRef) {
+          tx.create(idemRef, { response: { delivery }, createdAt: now });
+        }
       });
 
-      res.status(201).json({ delivery });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'ORDER_NOT_FOUND') {
-        res.status(404).json({ error: 'Order not found.' });
+      if (replayPayload) {
+        res.status(200).json(replayPayload);
         return;
       }
+      res.status(201).json({ delivery });
+    } catch (err) {
       handleError(res, err);
     }
   });
 
-  // 5. Storage-backed invoice checking with real step persistence & AI daily limits
+  // 6. Short-lived V4 signed upload URL (replaces direct browser Firebase Storage writes!)
+  app.post('/api/invoices/upload-url', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const caller = req.caller!;
+      const companyId = safeId(req.body?.companyId);
+      const contentType = String(req.body?.contentType || '').trim().toLowerCase();
+      const sizeBytes = Number(req.body?.sizeBytes || 0);
+      const fileName = String(req.body?.fileName || 'invoice');
+
+      if (!companyId) {
+        throw new FileValidationError(400, 'Company ID is required.');
+      }
+      const role = await getMemberRole(companyId, caller.uid);
+      if (role !== 'owner' && role !== 'reviewer') {
+        res.status(403).json({ error: 'Only owners and reviewers can upload invoices.' });
+        return;
+      }
+      if (!ALLOWED_INVOICE_MIMES.has(contentType)) {
+        throw new FileValidationError(400, 'Only JPG, PNG, WebP, HEIC images and PDF files are allowed.');
+      }
+      if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+        throw new FileValidationError(400, 'Uploaded file is empty.');
+      }
+      if (sizeBytes > MAX_INVOICE_FILE_BYTES) {
+        throw new FileValidationError(413, 'File is larger than the 10 MB limit.');
+      }
+
+      const uploadSlotId = makeId('up');
+      const safeName = sanitizeFileName(fileName, contentType);
+      const storagePath = `companies/${companyId}/invoices/${uploadSlotId}/${safeName}`;
+      const expiresMs = Date.now() + SIGNED_UPLOAD_TTL_MS;
+
+      const [uploadUrl] = await getBucket().file(storagePath).getSignedUrl({
+        version: 'v4',
+        action: 'write',
+        expires: expiresMs,
+        contentType,
+      });
+
+      res.status(200).json({
+        uploadUrl,
+        storagePath,
+        contentType,
+        expiresAt: new Date(expiresMs).toISOString(),
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // 7. Server-created invoice checking (NEVER accepts client invoiceId, NEVER overwrites existing!)
   app.post('/api/invoices/check', requireAuth, async (req: AuthedRequest, res: Response) => {
     const db = getAdminDb();
     let companyId = '';
-    let invoiceId = '';
+    let createdInvoiceId = '';
 
     try {
       const caller = req.caller!;
       companyId = safeId(req.body?.companyId);
-      invoiceId = safeId(req.body?.invoiceId) || makeId('inv');
       const sourceType = (['camera', 'photo', 'pdf'].includes(req.body?.sourceType)
         ? req.body.sourceType
         : 'photo') as SourceType;
@@ -720,6 +1009,10 @@ export function createApiApp(): express.Express {
       }
       const settings = normalizeSettings(coSnap.data());
 
+      // Download & validate real file type, 10 MB cap, and 5-page PDF limit BEFORE creating invoice or consuming AI quota
+      const [fileBuf] = await getBucket().file(storagePath).download();
+      const validated = await validateInvoiceBuffer(fileBuf);
+
       // Enforce per-user and per-company daily AI usage limits atomically
       const todayKey = new Date().toISOString().slice(0, 10);
       await db.runTransaction(async (tx) => {
@@ -729,10 +1022,10 @@ export function createApiApp(): express.Express {
         const companyCount = Number(data.companyCount || 0);
         const userCount = Number((data.byUser || {})[caller.uid] || 0);
         if (userCount >= settings.dailyAiLimitPerUser) {
-          throw new Error('USER_AI_LIMIT');
+          throw new HttpGuardError(429, 'Daily invoice check limit reached for your account.');
         }
         if (companyCount >= settings.dailyAiLimitPerCompany) {
-          throw new Error('COMPANY_AI_LIMIT');
+          throw new HttpGuardError(429, 'Daily invoice check limit reached for your company.');
         }
         tx.set(
           usageRef,
@@ -746,16 +1039,17 @@ export function createApiApp(): express.Express {
         );
       });
 
+      // ALWAYS generate invoiceId on the server & create with tx.create so existing invoices can NEVER be overwritten
+      const invoiceId = makeId('inv');
       const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
       const now = new Date().toISOString();
       const steps: CheckingStepRecord[] = [
-        { id: 'file', label: 'Verify file type and size', state: 'running' },
-        { id: 'read', label: 'Read the invoice', state: 'waiting' },
+        { id: 'file', label: 'Verify file type and size', state: 'done', status: 'ok', statusText: 'OK', finishedAt: now },
+        { id: 'read', label: 'Read the invoice', state: 'running' },
         { id: 'duplicates', label: 'Check duplicates and math', state: 'waiting' },
         { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
       ];
 
-      // Save invoice as "checking" FIRST
       await db.runTransaction(async (tx) => {
         const baseDoc: InvoiceV2 = {
           id: invoiceId,
@@ -811,7 +1105,7 @@ export function createApiApp(): express.Express {
           createdAt: now,
           updatedAt: now,
         };
-        tx.set(invRef, baseDoc);
+        tx.create(invRef, baseDoc);
         writeAuditLogInTx(tx, db, {
           companyId,
           actorUid: caller.uid,
@@ -822,14 +1116,8 @@ export function createApiApp(): express.Express {
         });
       });
 
-      // Step 1: Download from Storage & validate real magic bytes, 10 MB, 5 PDF pages
-      const bucket = STORAGE_BUCKET ? getAdminStorage().bucket(STORAGE_BUCKET) : getAdminStorage().bucket();
-      const [fileBuf] = await bucket.file(storagePath).download();
-      const validated = await validateInvoiceBuffer(fileBuf);
-
-      steps[0] = { ...steps[0], state: 'done', status: 'ok', statusText: 'OK', finishedAt: new Date().toISOString() };
-      steps[1] = { ...steps[1], state: 'running' };
-      await invRef.update({ checkingSteps: steps, updatedAt: new Date().toISOString() });
+      // Only mark createdInvoiceId AFTER tx.create succeeds so error handler never touches any other invoice
+      createdInvoiceId = invoiceId;
 
       // Step 2: Real Gemini extraction
       const extracted = await extractInvoiceWithGemini(fileBuf, validated.mimeType);
@@ -905,7 +1193,7 @@ export function createApiApp(): express.Express {
       };
 
       const fy = getFinancialYear(extracted.invoiceDate || new Date().toISOString().slice(0, 10));
-      const finalPatch = {
+      const finalPatch: Record<string, unknown> = {
         supplierId: result.matchedSupplierId,
         supplierName: extracted.supplierName,
         normalizedSupplier: normSupplier,
@@ -945,6 +1233,7 @@ export function createApiApp(): express.Express {
         actualValue: result.actualValue,
         linkedOrderId: result.linkedOrderId,
         emailDraft: result.emailDraft,
+        bankChangeCallNotice: result.bankChangeCallNotice || '',
         promptInjectionDetected: result.promptInjectionDetected,
         updatedAt: new Date().toISOString(),
       };
@@ -964,19 +1253,10 @@ export function createApiApp(): express.Express {
       const finalSnap = await invRef.get();
       res.status(200).json({ invoice: finalSnap.data(), readable: true });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg === 'USER_AI_LIMIT') {
-        res.status(429).json({ error: 'Daily invoice check limit reached for your account.' });
-        return;
-      }
-      if (msg === 'COMPANY_AI_LIMIT') {
-        res.status(429).json({ error: 'Daily invoice check limit reached for your company.' });
-        return;
-      }
-      // If invoice already started checking, mark failed plainly
-      if (companyId && invoiceId) {
+      // ONLY touch the invoice created by THIS SAME request
+      if (companyId && createdInvoiceId) {
         try {
-          await db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId).update({
+          await db.collection('companies').doc(companyId).collection('invoices').doc(createdInvoiceId).update({
             status: 'needs_check',
             headline: 'Could not finish checking',
             headlineNote: 'Please try uploading the invoice again.',
@@ -988,7 +1268,7 @@ export function createApiApp(): express.Express {
             actorUid: req.caller?.uid || 'system',
             action: 'INVOICE_CHECK_FAILED',
             targetType: 'invoice',
-            targetId: invoiceId,
+            targetId: createdInvoiceId,
             summary: 'Check failed before completion',
           });
         } catch {
@@ -999,7 +1279,7 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // 6. Re-check invoice after linking an order
+  // 8. Re-check invoice inside transaction (decided/archived invoices locked!)
   app.post('/api/invoices/:id/recheck', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -1013,81 +1293,100 @@ export function createApiApp(): express.Express {
       }
 
       const db = getAdminDb();
-      const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
-      const invSnap = await invRef.get();
-      if (!invSnap.exists) {
-        res.status(404).json({ error: 'Invoice not found.' });
-        return;
-      }
-      const inv = invSnap.data() as InvoiceV2;
-      if (inv.status === 'approved' || inv.status === 'sent_back') {
-        res.status(409).json({ error: 'Decided invoices cannot be changed.' });
-        return;
-      }
-
-      const [coSnap, candidateInvoices, suppliersSnap, ordersSnap, deliveriesSnap] = await Promise.all([
-        db.collection('companies').doc(companyId).get(),
-        queryDuplicateCandidates(companyId, inv.normalizedInvoiceNumber, inv.supplierGstin, inv.normalizedSupplier),
-        db.collection('companies').doc(companyId).collection('suppliers').get(),
-        db.collection('companies').doc(companyId).collection('orders').get(),
-        db.collection('companies').doc(companyId).collection('deliveries').get(),
-      ]);
-
-      const result = evaluateInvoiceV2({
-        extracted: {
-          readable: true,
-          supplierName: inv.supplierName,
-          supplierGstin: inv.supplierGstin,
-          invoiceNumber: inv.invoiceNumber,
-          poNumber: inv.poNumber,
-          invoiceDate: inv.invoiceDate,
-          currencySymbol: inv.currencySymbol,
-          placeOfSupplyStateCode: inv.placeOfSupplyStateCode,
-          lineItems: inv.lineItems,
-          subtotalPaise: inv.subtotalPaise,
-          cgstPaise: inv.cgstPaise,
-          sgstPaise: inv.sgstPaise,
-          igstPaise: inv.igstPaise,
-          taxPaise: inv.taxPaise,
-          taxRate: inv.taxRate,
-          totalPaise: inv.totalPaise,
-          bankName: inv.bankName,
-          bankAccountNumber: inv.bankAccountLast4 ? `****${inv.bankAccountLast4}` : '',
-          bankIfsc: inv.bankIfsc,
-          suspiciousInstructions: inv.promptInjectionDetected ? ['Flagged during upload'] : [],
-        },
-        bankAccountHmac: inv.bankAccountHmac,
-        existingInvoices: candidateInvoices,
-        suppliers: suppliersSnap.docs.map((d) => d.data() as SupplierV2),
-        orders: ordersSnap.docs.map((d) => d.data() as OrderV2),
-        deliveries: deliveriesSnap.docs.map((d) => d.data() as OrderDeliveryV2),
-        settings: normalizeSettings(coSnap.data()),
-        currentInvoiceId: invoiceId,
-        linkedOrderId: linkedOrderId || inv.linkedOrderId || undefined,
-        bankChangeConfirmed: inv.bankChangeConfirmed,
-      });
-
-      const patch = {
-        linkedOrderId: result.linkedOrderId,
-        supplierId: result.matchedSupplierId,
-        status: result.status,
-        extraPaise: result.extraPaise,
-        problems: result.problems,
-        checkedItems: result.checkedItems,
-        notCheckedItems: result.notCheckedItems,
-        headline: result.headline,
-        headlineNote: result.headlineNote,
-        shortSummary: result.shortSummary,
-        comparisonTitle: result.comparisonTitle,
-        expectedLabel: result.expectedLabel,
-        expectedValue: result.expectedValue,
-        actualLabel: result.actualLabel,
-        actualValue: result.actualValue,
-        emailDraft: result.emailDraft,
-        updatedAt: new Date().toISOString(),
-      };
-
+      let updatedInvoice: InvoiceV2 | null = null;
       await db.runTransaction(async (tx) => {
+        const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
+        const [invSnap, coSnap] = await Promise.all([
+          tx.get(invRef),
+          tx.get(db.collection('companies').doc(companyId)),
+        ]);
+        if (!invSnap.exists) throw new HttpGuardError(404, 'Invoice not found.');
+        const inv = invSnap.data() as InvoiceV2;
+        assertInvoiceMutable(inv);
+
+        const [suppliersSnap, ordersSnap, deliveriesSnap] = await Promise.all([
+          tx.get(db.collection('companies').doc(companyId).collection('suppliers')),
+          tx.get(db.collection('companies').doc(companyId).collection('orders')),
+          tx.get(db.collection('companies').doc(companyId).collection('deliveries')),
+        ]);
+        const dupMap = new Map<string, InvoiceV2>();
+        if (inv.normalizedInvoiceNumber) {
+          const s1 = await tx.get(
+            db.collection('companies').doc(companyId).collection('invoices')
+              .where('normalizedInvoiceNumber', '==', inv.normalizedInvoiceNumber)
+          );
+          s1.docs.forEach((d) => dupMap.set(d.id, d.data() as InvoiceV2));
+        }
+        if (inv.supplierGstin) {
+          const s2 = await tx.get(
+            db.collection('companies').doc(companyId).collection('invoices')
+              .where('supplierGstin', '==', inv.supplierGstin.toUpperCase())
+          );
+          s2.docs.forEach((d) => dupMap.set(d.id, d.data() as InvoiceV2));
+        }
+        if (inv.normalizedSupplier) {
+          const s3 = await tx.get(
+            db.collection('companies').doc(companyId).collection('invoices')
+              .where('normalizedSupplier', '==', inv.normalizedSupplier)
+          );
+          s3.docs.forEach((d) => dupMap.set(d.id, d.data() as InvoiceV2));
+        }
+
+        const result = evaluateInvoiceV2({
+          extracted: {
+            readable: true,
+            supplierName: inv.supplierName,
+            supplierGstin: inv.supplierGstin,
+            invoiceNumber: inv.invoiceNumber,
+            poNumber: inv.poNumber,
+            invoiceDate: inv.invoiceDate,
+            currencySymbol: inv.currencySymbol,
+            placeOfSupplyStateCode: inv.placeOfSupplyStateCode,
+            lineItems: inv.lineItems,
+            subtotalPaise: inv.subtotalPaise,
+            cgstPaise: inv.cgstPaise,
+            sgstPaise: inv.sgstPaise,
+            igstPaise: inv.igstPaise,
+            taxPaise: inv.taxPaise,
+            taxRate: inv.taxRate,
+            totalPaise: inv.totalPaise,
+            bankName: inv.bankName,
+            bankAccountNumber: inv.bankAccountLast4 ? `****${inv.bankAccountLast4}` : '',
+            bankIfsc: inv.bankIfsc,
+            suspiciousInstructions: inv.promptInjectionDetected ? ['Flagged during upload'] : [],
+          },
+          bankAccountHmac: inv.bankAccountHmac,
+          existingInvoices: Array.from(dupMap.values()),
+          suppliers: suppliersSnap.docs.map((d) => d.data() as SupplierV2),
+          orders: ordersSnap.docs.map((d) => d.data() as OrderV2),
+          deliveries: deliveriesSnap.docs.map((d) => d.data() as OrderDeliveryV2),
+          settings: normalizeSettings(coSnap.data()),
+          currentInvoiceId: invoiceId,
+          linkedOrderId: linkedOrderId || inv.linkedOrderId || undefined,
+          bankChangeConfirmed: inv.bankChangeConfirmed,
+        });
+
+        const patch = {
+          linkedOrderId: result.linkedOrderId,
+          supplierId: result.matchedSupplierId,
+          status: result.status,
+          extraPaise: result.extraPaise,
+          problems: result.problems,
+          checkedItems: result.checkedItems,
+          notCheckedItems: result.notCheckedItems,
+          headline: result.headline,
+          headlineNote: result.headlineNote,
+          shortSummary: result.shortSummary,
+          comparisonTitle: result.comparisonTitle,
+          expectedLabel: result.expectedLabel,
+          expectedValue: result.expectedValue,
+          actualLabel: result.actualLabel,
+          actualValue: result.actualValue,
+          emailDraft: result.emailDraft,
+          bankChangeCallNotice: result.bankChangeCallNotice || '',
+          updatedAt: new Date().toISOString(),
+        };
+
         tx.update(invRef, patch);
         writeAuditLogInTx(tx, db, {
           companyId,
@@ -1097,15 +1396,16 @@ export function createApiApp(): express.Express {
           targetId: invoiceId,
           summary: `Re-checked invoice (${result.problems.length} problems)`,
         });
+        updatedInvoice = { ...inv, ...patch };
       });
 
-      res.json({ invoice: { ...inv, ...patch } });
+      res.json({ invoice: updatedInvoice });
     } catch (err) {
       handleError(res, err);
     }
   });
 
-  // 7. Approve invoice atomically in ONE Firestore transaction
+  // 9. Approve invoice atomically in ONE Firestore transaction
   app.post('/api/invoices/:id/approve', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -1126,13 +1426,16 @@ export function createApiApp(): express.Express {
         const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
         const coRef = db.collection('companies').doc(companyId);
         const [invSnap, coSnap] = await Promise.all([tx.get(invRef), tx.get(coRef)]);
-        if (!invSnap.exists) throw new Error('NOT_FOUND');
+        if (!invSnap.exists) throw new HttpGuardError(404, 'Invoice not found.');
 
         const inv = invSnap.data() as InvoiceV2;
-        if (inv.archived) throw new Error('ARCHIVED');
-        if (inv.status === 'approved' || inv.status === 'sent_back') throw new Error('ALREADY_DECIDED');
-        if (inv.status === 'checking') throw new Error('STILL_CHECKING');
-        if (inv.uploadedBy === caller.uid) throw new Error('SELF_APPROVAL_BLOCKED');
+        assertInvoiceMutable(inv);
+        if (inv.status === 'checking') {
+          throw new HttpGuardError(409, 'Wait for invoice checks to finish before approving.');
+        }
+        if (inv.uploadedBy === caller.uid) {
+          throw new HttpGuardError(403, 'You cannot approve an invoice you uploaded. Ask another reviewer.');
+        }
 
         const settings = normalizeSettings(coSnap.data());
         const [suppliersSnap, ordersSnap, deliveriesSnap] = await Promise.all([
@@ -1144,18 +1447,21 @@ export function createApiApp(): express.Express {
         const orders = ordersSnap.docs.map((d) => d.data() as OrderV2);
         const deliveries = deliveriesSnap.docs.map((d) => d.data() as OrderDeliveryV2);
 
-        const freshDupsSnap = inv.normalizedInvoiceNumber
-          ? await tx.get(
-              db
-                .collection('companies')
-                .doc(companyId)
-                .collection('invoices')
-                .where('normalizedInvoiceNumber', '==', inv.normalizedInvoiceNumber)
-            )
-          : null;
-        const candidateInvoices = freshDupsSnap
-          ? freshDupsSnap.docs.map((d) => d.data() as InvoiceV2)
-          : [];
+        const dupMap = new Map<string, InvoiceV2>();
+        if (inv.normalizedInvoiceNumber) {
+          const s1 = await tx.get(
+            db.collection('companies').doc(companyId).collection('invoices')
+              .where('normalizedInvoiceNumber', '==', inv.normalizedInvoiceNumber)
+          );
+          s1.docs.forEach((d) => dupMap.set(d.id, d.data() as InvoiceV2));
+        }
+        if (inv.supplierGstin) {
+          const s2 = await tx.get(
+            db.collection('companies').doc(companyId).collection('invoices')
+              .where('supplierGstin', '==', inv.supplierGstin.toUpperCase())
+          );
+          s2.docs.forEach((d) => dupMap.set(d.id, d.data() as InvoiceV2));
+        }
 
         const recheck = evaluateInvoiceV2({
           extracted: {
@@ -1181,7 +1487,7 @@ export function createApiApp(): express.Express {
             suspiciousInstructions: inv.promptInjectionDetected ? ['Flagged'] : [],
           },
           bankAccountHmac: inv.bankAccountHmac,
-          existingInvoices: candidateInvoices,
+          existingInvoices: Array.from(dupMap.values()),
           suppliers,
           orders,
           deliveries,
@@ -1195,10 +1501,10 @@ export function createApiApp(): express.Express {
           (p) => p.code === 'BANK_ACCOUNT_CHANGED' || p.code === 'BANK_ACCOUNT_UNCONFIRMED'
         );
         if (hasUnconfirmedBank && settings.requireOwnerForBankChange && role !== 'owner') {
-          throw new Error('BANK_REQUIRES_OWNER');
+          throw new HttpGuardError(403, 'A second person (owner) must confirm the bank account before approval.');
         }
         if (recheck.problems.length > 0 && reason.length < 5) {
-          throw new Error('REASON_REQUIRED');
+          throw new HttpGuardError(400, 'Please enter a short reason to approve an invoice that has problems.');
         }
 
         const uniqueKey = buildUniqueApprovalKey(
@@ -1210,10 +1516,12 @@ export function createApiApp(): express.Express {
         const uniqueRef = db.collection('companies').doc(companyId).collection('uniqueApprovals').doc(uniqueKey);
         const uniqueSnap = await tx.get(uniqueRef);
         if (uniqueSnap.exists) {
-          throw new Error('UNIQUE_APPROVAL_EXISTS');
+          throw new HttpGuardError(
+            409,
+            'Another invoice with the same supplier, financial year, and number is already approved.'
+          );
         }
 
-        // Update billedQty on linked order items
         if (recheck.linkedOrderId && recheck.matchedAllocations.length > 0) {
           const orderRef = db.collection('companies').doc(companyId).collection('orders').doc(recheck.linkedOrderId);
           const orderSnap = await tx.get(orderRef);
@@ -1226,10 +1534,7 @@ export function createApiApp(): express.Express {
             const nextItems = ord.items.map((item) => {
               const add = allocMap.get(item.itemId);
               if (!add) return item;
-              return {
-                ...item,
-                billedQty: new Decimal(item.billedQty || '0').plus(add).toString(),
-              };
+              return { ...item, billedQty: new Decimal(item.billedQty || '0').plus(add).toString() };
             });
             tx.update(orderRef, { items: nextItems, updatedAt: now });
           }
@@ -1262,26 +1567,11 @@ export function createApiApp(): express.Express {
 
       res.json({ ok: true, status: 'approved' });
     } catch (err) {
-      const m = err instanceof Error ? err.message : '';
-      const map: Record<string, [number, string]> = {
-        NOT_FOUND: [404, 'Invoice not found.'],
-        ARCHIVED: [409, 'Archived invoices cannot be approved.'],
-        ALREADY_DECIDED: [409, 'This invoice has already been decided.'],
-        STILL_CHECKING: [409, 'Wait for invoice checks to finish before approving.'],
-        SELF_APPROVAL_BLOCKED: [403, 'You cannot approve an invoice you uploaded. Ask another reviewer.'],
-        BANK_REQUIRES_OWNER: [403, 'A second person (owner) must confirm the bank account before approval.'],
-        REASON_REQUIRED: [400, 'Please enter a short reason to approve an invoice that has problems.'],
-        UNIQUE_APPROVAL_EXISTS: [409, 'Another invoice with the same supplier, financial year, and number is already approved.'],
-      };
-      if (map[m]) {
-        res.status(map[m][0]).json({ error: map[m][1] });
-        return;
-      }
       handleError(res, err);
     }
   });
 
-  // 8. Send back & Archive (NO delete endpoint exists!)
+  // 10. Send back & Archive (all check status inside transaction; send-back blocked while checking!)
   app.post('/api/invoices/:id/send-back', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -1299,9 +1589,9 @@ export function createApiApp(): express.Express {
       await db.runTransaction(async (tx) => {
         const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
         const snap = await tx.get(invRef);
-        if (!snap.exists) throw new Error('NOT_FOUND');
+        if (!snap.exists) throw new HttpGuardError(404, 'Invoice not found.');
         const inv = snap.data() as InvoiceV2;
-        if (inv.status === 'approved' || inv.status === 'sent_back') throw new Error('ALREADY_DECIDED');
+        assertSendBackAllowed(inv);
         tx.update(invRef, {
           status: 'sent_back',
           decisionBy: caller.uid,
@@ -1320,15 +1610,6 @@ export function createApiApp(): express.Express {
       });
       res.json({ ok: true, status: 'sent_back' });
     } catch (err) {
-      const m = err instanceof Error ? err.message : '';
-      if (m === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Invoice not found.' });
-        return;
-      }
-      if (m === 'ALREADY_DECIDED') {
-        res.status(409).json({ error: 'Decided invoices cannot be changed.' });
-        return;
-      }
       handleError(res, err);
     }
   });
@@ -1347,7 +1628,12 @@ export function createApiApp(): express.Express {
       await db.runTransaction(async (tx) => {
         const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
         const snap = await tx.get(invRef);
-        if (!snap.exists) throw new Error('NOT_FOUND');
+        if (!snap.exists) throw new HttpGuardError(404, 'Invoice not found.');
+        const inv = snap.data() as InvoiceV2;
+        if (inv.archived) throw new HttpGuardError(409, 'This invoice is already archived.');
+        if (inv.status === 'checking') {
+          throw new HttpGuardError(409, 'Wait for invoice checking to finish before archiving.');
+        }
         tx.update(invRef, { archived: true, updatedAt: now });
         writeAuditLogInTx(tx, db, {
           companyId,
@@ -1360,15 +1646,11 @@ export function createApiApp(): express.Express {
       });
       res.json({ ok: true, archived: true });
     } catch (err) {
-      if (err instanceof Error && err.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Invoice not found.' });
-        return;
-      }
       handleError(res, err);
     }
   });
 
-  // 9. Two-person bank account confirmation (saves supplier + invoice together)
+  // 11. Two-person bank confirmation (reads status inside transaction; decided/archived locked!)
   app.post('/api/invoices/:id/confirm-bank', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -1390,10 +1672,15 @@ export function createApiApp(): express.Express {
       await db.runTransaction(async (tx) => {
         const invRef = db.collection('companies').doc(companyId).collection('invoices').doc(invoiceId);
         const invSnap = await tx.get(invRef);
-        if (!invSnap.exists) throw new Error('NOT_FOUND');
+        if (!invSnap.exists) throw new HttpGuardError(404, 'Invoice not found.');
         const inv = invSnap.data() as InvoiceV2;
-        if (inv.uploadedBy === caller.uid) throw new Error('SECOND_PERSON_REQUIRED');
-        if (!inv.bankAccountHmac) throw new Error('NO_BANK_ON_INVOICE');
+        assertInvoiceMutable(inv);
+        if (inv.uploadedBy === caller.uid) {
+          throw new HttpGuardError(403, 'A second person must confirm the bank account (not the uploader).');
+        }
+        if (!inv.bankAccountHmac) {
+          throw new HttpGuardError(400, 'No bank account details found on this invoice.');
+        }
 
         const supSnap = await tx.get(db.collection('companies').doc(companyId).collection('suppliers'));
         const existing = matchSupplier(
@@ -1431,6 +1718,7 @@ export function createApiApp(): express.Express {
         tx.update(invRef, {
           supplierId,
           bankChangeConfirmed: true,
+          bankChangeCallNotice: '',
           problems: remainingProblems,
           status: remainingProblems.length > 0 ? 'needs_check' : 'waiting_approval',
           updatedAt: now,
@@ -1447,24 +1735,11 @@ export function createApiApp(): express.Express {
 
       res.json({ ok: true });
     } catch (err) {
-      const m = err instanceof Error ? err.message : '';
-      if (m === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Invoice not found.' });
-        return;
-      }
-      if (m === 'SECOND_PERSON_REQUIRED') {
-        res.status(403).json({ error: 'A second person must confirm the bank account (not the uploader).' });
-        return;
-      }
-      if (m === 'NO_BANK_ON_INVOICE') {
-        res.status(400).json({ error: 'No bank account details found on this invoice.' });
-        return;
-      }
       handleError(res, err);
     }
   });
 
-  // 10. Private invoice file access (members of that company only)
+  // 12. Private invoice file access (members of that company only, checked against named DB)
   app.get('/api/invoices/:id/file', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const caller = req.caller!;
@@ -1487,8 +1762,7 @@ export function createApiApp(): express.Express {
       }
       const inv = snap.data() as InvoiceV2;
       const safePath = assertValidCompanyStoragePath(companyId, inv.storagePath);
-      const bucket = STORAGE_BUCKET ? getAdminStorage().bucket(STORAGE_BUCKET) : getAdminStorage().bucket();
-      const file = bucket.file(safePath);
+      const file = getBucket().file(safePath);
       const [meta] = await file.getMetadata();
       res.setHeader('Content-Type', meta.contentType || 'application/octet-stream');
       res.setHeader('Cache-Control', 'private, max-age=300');
@@ -1500,12 +1774,10 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // JSON-only 404 for unknown /api/* routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  // JSON-only global error handler for /api/*
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     handleError(res, err);
   });

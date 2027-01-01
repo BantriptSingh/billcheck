@@ -122,8 +122,10 @@ export interface VerificationProblem {
   code:
     | 'PROMPT_INJECTION_DETECTED'
     | 'MISSING_REQUIRED_FIELDS'
+    | 'MISSING_LINE_DETAILS'
     | 'INVALID_GSTIN'
     | 'GSTIN_MISMATCH'
+    | 'ORDER_SUPPLIER_MISMATCH'
     | 'DUPLICATE_INVOICE'
     | 'BANK_ACCOUNT_CHANGED'
     | 'BANK_ACCOUNT_UNCONFIRMED'
@@ -135,6 +137,7 @@ export interface VerificationProblem {
     | 'GST_RATE_ORDER_MISMATCH'
     | 'TAX_TYPE_MISMATCH'
     | 'ITEM_NOT_ON_ORDER'
+    | 'ITEM_MATCH_UNCERTAIN'
     | 'PRICE_OVERCHARGE'
     | 'QTY_EXCEEDS_RECEIVED'
     | 'QTY_EXCEEDS_ORDERED'
@@ -201,6 +204,7 @@ export interface InvoiceV2 {
   actualValue: string;
   linkedOrderId: string;
   emailDraft: string;
+  bankChangeCallNotice?: string;
   promptInjectionDetected: boolean;
   decisionBy: string;
   decisionReason: string;
@@ -258,6 +262,7 @@ export interface VerificationResultV2 {
   matchedAllocations: MatchedItemAllocation[];
   promptInjectionDetected: boolean;
   emailDraft: string;
+  bankChangeCallNotice?: string;
 }
 
 const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -328,6 +333,87 @@ export function normalizeItemName(raw: string): string {
   return (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function singularizeWord(word: string): string {
+  if (word.length > 4 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && word.endsWith('es') && /(ches|shes|xes|zes|sses)$/.test(word)) {
+    return word.slice(0, -2);
+  }
+  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+export function singularizeItemName(raw: string): string {
+  const norm = normalizeItemName(raw);
+  if (!norm) return '';
+  return norm.split(' ').map(singularizeWord).join(' ');
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function findOrderItemMatch(
+  invDesc: string,
+  orderItems: OrderItemV2[]
+): { item: OrderItemV2; uncertain: boolean } | null {
+  const invNorm = normalizeItemName(invDesc);
+  if (!invNorm) return null;
+
+  const exact = orderItems.find((oi) => normalizeItemName(oi.description) === invNorm);
+  if (exact) return { item: exact, uncertain: false };
+
+  const invSing = singularizeItemName(invDesc);
+  const invTokens = invSing.split(' ').sort().join(' ');
+
+  for (const oi of orderItems) {
+    const poSing = singularizeItemName(oi.description);
+    if (!poSing) continue;
+    if (poSing === invSing) return { item: oi, uncertain: true };
+    const poTokens = poSing.split(' ').sort().join(' ');
+    if (poTokens === invTokens) return { item: oi, uncertain: true };
+    const minLen = Math.min(invSing.length, poSing.length);
+    if (minLen >= 6 && levenshtein(invSing, poSing) <= 2) {
+      return { item: oi, uncertain: true };
+    }
+  }
+
+  return null;
+}
+
+function lineItemsSignature(items: InvoiceLineItemV2[]): string {
+  if (!items || items.length === 0) return '';
+  return items
+    .map((li) => `${singularizeItemName(li.description)}:${new Decimal(li.qty || '0').toString()}:${Math.round(li.amountPaise || 0)}`)
+    .sort()
+    .join('|');
+}
+
+function daysBetweenIso(a: string, b: string): number {
+  const da = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a || '');
+  const db = /^(\d{4})-(\d{2})-(\d{2})$/.exec(b || '');
+  if (!da || !db) return Number.POSITIVE_INFINITY;
+  const ta = Date.UTC(Number(da[1]), Number(da[2]) - 1, Number(da[3]));
+  const tb = Date.UTC(Number(db[1]), Number(db[2]) - 1, Number(db[3]));
+  return Math.abs(ta - tb) / (1000 * 60 * 60 * 24);
+}
+
 export interface GstinValidationResult {
   present: boolean;
   valid: boolean;
@@ -386,28 +472,37 @@ export function matchSupplier(
   return null;
 }
 
-export function findDuplicateInvoices(
+export interface DuplicateMatch {
+  invoice: InvoiceV2;
+  reason: 'same_number' | 'same_bill_30_days';
+}
+
+export function findDuplicateMatches(
   candidate: {
     supplierName: string;
     supplierGstin: string;
     invoiceNumber: string;
     invoiceDate: string;
     totalPaise: number;
+    lineItems?: InvoiceLineItemV2[];
     currentInvoiceId?: string;
     roundingTolerancePaise?: number;
   },
   existingInvoices: InvoiceV2[]
-): InvoiceV2[] {
+): DuplicateMatch[] {
   const normSup = normalizeSupplierName(candidate.supplierName);
   const normInv = normalizeInvoiceNumber(candidate.invoiceNumber);
   const cleanGstin = (candidate.supplierGstin || '').trim().toUpperCase();
   const tol = Math.max(0, candidate.roundingTolerancePaise ?? 200);
+  const candSig = lineItemsSignature(candidate.lineItems || []);
+  const candDate = normalizeDateIso(candidate.invoiceDate);
 
-  return existingInvoices.filter((inv) => {
-    if (candidate.currentInvoiceId && inv.id === candidate.currentInvoiceId) return false;
-    if (inv.archived) return false;
+  const matches: DuplicateMatch[] = [];
+  for (const inv of existingInvoices) {
+    if (candidate.currentInvoiceId && inv.id === candidate.currentInvoiceId) continue;
+    if (inv.archived) continue;
     // Corrected invoice is accepted after a previous copy was sent back
-    if (inv.status === 'sent_back') return false;
+    if (inv.status === 'sent_back') continue;
 
     const invGstin = (inv.supplierGstin || '').trim().toUpperCase();
     const invNormSup = inv.normalizedSupplier || normalizeSupplierName(inv.supplierName);
@@ -415,18 +510,52 @@ export function findDuplicateInvoices(
       (Boolean(cleanGstin) && Boolean(invGstin) && cleanGstin === invGstin) ||
       (Boolean(normSup) && Boolean(invNormSup) && normSup === invNormSup);
 
-    if (!sameSupplier) return false;
+    if (!sameSupplier) continue;
 
     const invNormNo = inv.normalizedInvoiceNumber || normalizeInvoiceNumber(inv.invoiceNumber);
     const sameNumber = Boolean(normInv) && Boolean(invNormNo) && normInv === invNormNo;
-    const sameAmountDate =
-      candidate.totalPaise > 0 &&
-      Math.abs(inv.totalPaise - candidate.totalPaise) <= tol &&
-      Boolean(candidate.invoiceDate) &&
-      inv.invoiceDate === candidate.invoiceDate;
+    if (sameNumber) {
+      matches.push({ invoice: inv, reason: 'same_number' });
+      continue;
+    }
 
-    return sameNumber || sameAmountDate;
-  });
+    const sameTotal = candidate.totalPaise > 0 && Math.abs(inv.totalPaise - candidate.totalPaise) <= tol;
+    const invDate = normalizeDateIso(inv.invoiceDate);
+    const sameDate = Boolean(candDate) && invDate === candDate;
+    if (sameTotal && sameDate) {
+      matches.push({ invoice: inv, reason: 'same_bill_30_days' });
+      continue;
+    }
+
+    const invSig = lineItemsSignature(inv.lineItems || []);
+    if (
+      sameTotal &&
+      Boolean(candSig) &&
+      candSig === invSig &&
+      Boolean(candDate) &&
+      Boolean(invDate) &&
+      daysBetweenIso(candDate, invDate) <= 30
+    ) {
+      matches.push({ invoice: inv, reason: 'same_bill_30_days' });
+    }
+  }
+  return matches;
+}
+
+export function findDuplicateInvoices(
+  candidate: {
+    supplierName: string;
+    supplierGstin: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    totalPaise: number;
+    lineItems?: InvoiceLineItemV2[];
+    currentInvoiceId?: string;
+    roundingTolerancePaise?: number;
+  },
+  existingInvoices: InvoiceV2[]
+): InvoiceV2[] {
+  return findDuplicateMatches(candidate, existingInvoices).map((m) => m.invoice);
 }
 
 function findMatchingOrder(
@@ -598,27 +727,32 @@ export function evaluateInvoiceV2(params: {
     });
   }
 
-  // 4. Duplicate check (ignores sent_back and archived)
-  const duplicates = findDuplicateInvoices(
+  // 4. Duplicate check (same number, same date+total, or same items+total within 30 days)
+  const dupMatches = findDuplicateMatches(
     {
       supplierName: extracted.supplierName,
       supplierGstin: extracted.supplierGstin,
       invoiceNumber: extracted.invoiceNumber,
       invoiceDate: normalizeDateIso(extracted.invoiceDate),
       totalPaise: extracted.totalPaise,
+      lineItems: extracted.lineItems,
       currentInvoiceId,
       roundingTolerancePaise: tolPaise,
     },
     existingInvoices
   );
 
-  if (duplicates.length > 0) {
-    const dup = duplicates[0];
+  if (dupMatches.length > 0) {
+    const dupMatch = dupMatches[0];
+    const dup = dupMatch.invoice;
+    const isSameBillNewNo = dupMatch.reason === 'same_bill_30_days';
     problems.push({
       code: 'DUPLICATE_INVOICE',
       severity: 'serious',
-      title: 'Possible duplicate invoice',
-      detail: `Matches earlier invoice ${dup.invoiceNumber || dup.invoiceDate} (${formatPaise(dup.totalPaise, sym)})`,
+      title: isSameBillNewNo ? 'Billed twice?' : 'Possible duplicate invoice',
+      detail: isSameBillNewNo
+        ? `Same supplier, items, and total (${formatPaise(dup.totalPaise, sym)}) as ${dup.invoiceNumber || dup.invoiceDate} dated ${dup.invoiceDate}`
+        : `Matches earlier invoice ${dup.invoiceNumber || dup.invoiceDate} (${formatPaise(dup.totalPaise, sym)})`,
       extraPaise: Math.max(0, extracted.totalPaise),
     });
     checkedItems.push({
@@ -626,7 +760,9 @@ export function evaluateInvoiceV2(params: {
       label: 'Duplicate check',
       status: 'serious',
       statusText: 'Serious',
-      detail: `Matches ${dup.invoiceNumber || dup.invoiceDate}`,
+      detail: isSameBillNewNo
+        ? `Same items & total within 30 days as ${dup.invoiceNumber || dup.invoiceDate}`
+        : `Matches ${dup.invoiceNumber || dup.invoiceDate}`,
     });
   } else {
     checkedItems.push({
@@ -640,6 +776,7 @@ export function evaluateInvoiceV2(params: {
 
   // 5. Bank account change check (matched by GSTIN or normalized name)
   const hasBank = Boolean(bankAccountHmac || extracted.bankAccountNumber);
+  let hasBankIssue = false;
   if (hasBank) {
     if (matchedSupplier && matchedSupplier.bankAccountHmac) {
       const changed =
@@ -649,11 +786,12 @@ export function evaluateInvoiceV2(params: {
           matchedSupplier.bankIfsc.toUpperCase() !== extracted.bankIfsc.toUpperCase());
 
       if (changed && !bankChangeConfirmed) {
+        hasBankIssue = true;
         problems.push({
           code: 'BANK_ACCOUNT_CHANGED',
           severity: 'serious',
           title: 'Bank account changed',
-          detail: `Saved account ends in ${matchedSupplier.bankAccountLast4}; invoice account differs`,
+          detail: 'Differs from the saved supplier bank account — call the saved phone number to confirm',
           extraPaise: 0,
         });
         checkedItems.push({
@@ -675,11 +813,12 @@ export function evaluateInvoiceV2(params: {
         });
       }
     } else if (!bankChangeConfirmed) {
+      hasBankIssue = true;
       problems.push({
         code: 'BANK_ACCOUNT_UNCONFIRMED',
         severity: 'check',
         title: 'New bank account needs confirmation',
-        detail: 'First time seeing bank details for this supplier — confirm with a second person',
+        detail: 'First time seeing bank details for this supplier — call the saved phone number and confirm with a second person',
         extraPaise: 0,
       });
       notCheckedItems.push({
@@ -696,14 +835,36 @@ export function evaluateInvoiceV2(params: {
     });
   }
 
-  // 6. Line items math, subtotal match, GST math, GST slab allowlist, CGST/SGST vs IGST check
+  // 6. Line items completeness (no items, or missing/zero qty or price = SERIOUS)
   let itemsSumPaise = 0;
   let mathOk = true;
+  if (extracted.lineItems.length === 0) {
+    mathOk = false;
+    problems.push({
+      code: 'MISSING_LINE_DETAILS',
+      severity: 'serious',
+      title: 'No line items read from invoice',
+      detail: 'No items, quantities, or unit prices were read — cannot verify charges',
+      extraPaise: 0,
+    });
+  }
 
   for (const li of extracted.lineItems) {
     itemsSumPaise += Math.round(li.amountPaise || 0);
     const qtyDec = new Decimal(li.qty || '0');
-    if (qtyDec.gt(0) && li.unitPricePaise > 0 && li.amountPaise > 0) {
+    if (qtyDec.lte(0) || !Number.isFinite(li.unitPricePaise) || li.unitPricePaise <= 0) {
+      mathOk = false;
+      const missingParts: string[] = [];
+      if (qtyDec.lte(0)) missingParts.push('quantity');
+      if (!Number.isFinite(li.unitPricePaise) || li.unitPricePaise <= 0) missingParts.push('unit price');
+      problems.push({
+        code: 'MISSING_LINE_DETAILS',
+        severity: 'serious',
+        title: `Missing or zero ${missingParts.join(' and ')}`,
+        detail: `${li.description || 'Line item'} is missing a valid ${missingParts.join(' and ')}`,
+        extraPaise: 0,
+      });
+    } else if (li.amountPaise > 0) {
       const expectedLinePaise = qtyDec.times(li.unitPricePaise).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
       if (Math.abs(li.amountPaise - expectedLinePaise) > tolPaise) {
         mathOk = false;
@@ -758,20 +919,61 @@ export function evaluateInvoiceV2(params: {
     }
   }
 
-  // Allowed GST rates check
+  // Allowed GST rates check: per-item rates first (supports mixed 5% + 18% invoices!), else printed or calculated overall rate
   const allowedRates = settings.allowedGstRates?.length ? settings.allowedGstRates : OFFICIAL_GST_RATES_INDIA;
-  if (extracted.taxRate > 0) {
-    const isAllowed = allowedRates.some((r) => Math.abs(r - extracted.taxRate) < 0.05);
+  const lineItemsHaveRates =
+    extracted.lineItems.length > 0 && extracted.lineItems.some((li) => li.gstRate > 0);
+  const calculatedOverallRate =
+    effectiveTaxPaise > 0 && extracted.subtotalPaise > 0
+      ? new Decimal(effectiveTaxPaise).times(100).div(extracted.subtotalPaise).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
+      : 0;
+  const effectiveOverallRate = extracted.taxRate > 0 ? extracted.taxRate : calculatedOverallRate;
+
+  if (lineItemsHaveRates) {
+    let expectedTaxFromItems = new Decimal(0);
+    const flaggedDisallowed = new Set<number>();
+    for (const li of extracted.lineItems) {
+      const rate = li.gstRate > 0 ? li.gstRate : extracted.taxRate;
+      if (rate > 0) {
+        const isAllowed = allowedRates.some((r) => Math.abs(r - rate) < 0.05);
+        if (!isAllowed && !flaggedDisallowed.has(rate)) {
+          flaggedDisallowed.add(rate);
+          problems.push({
+            code: 'GST_RATE_DISALLOWED',
+            severity: 'check',
+            title: `GST rate ${rate}% is not in allowed slabs`,
+            detail: `Allowed rates in settings: ${allowedRates.join('%, ')}%`,
+            extraPaise: 0,
+          });
+        }
+        expectedTaxFromItems = expectedTaxFromItems.plus(
+          new Decimal(Math.max(0, li.amountPaise || 0)).times(rate).div(100)
+        );
+      }
+    }
+    const expectedTaxPaise = expectedTaxFromItems.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+    if (effectiveTaxPaise > 0 && expectedTaxPaise > 0 && Math.abs(effectiveTaxPaise - expectedTaxPaise) > tolPaise) {
+      mathOk = false;
+      problems.push({
+        code: 'GST_AMOUNT_MISMATCH',
+        severity: 'serious',
+        title: 'GST amount does not match item tax rates',
+        detail: `Calculated GST from line item rates is ${formatPaise(expectedTaxPaise, sym)}, billed ${formatPaise(effectiveTaxPaise, sym)}`,
+        extraPaise: Math.max(0, effectiveTaxPaise - expectedTaxPaise),
+      });
+    }
+  } else if (effectiveOverallRate > 0) {
+    const isAllowed = allowedRates.some((r) => Math.abs(r - effectiveOverallRate) < 0.05);
     if (!isAllowed) {
       problems.push({
         code: 'GST_RATE_DISALLOWED',
         severity: 'check',
-        title: `GST rate ${extracted.taxRate}% is not in allowed slabs`,
+        title: `GST rate ${effectiveOverallRate}% is not in allowed slabs`,
         detail: `Allowed rates in settings: ${allowedRates.join('%, ')}%`,
         extraPaise: 0,
       });
     }
-    if (extracted.subtotalPaise > 0) {
+    if (extracted.taxRate > 0 && extracted.subtotalPaise > 0) {
       const expectedTax = new Decimal(extracted.subtotalPaise)
         .times(extracted.taxRate)
         .div(100)
@@ -841,7 +1043,7 @@ export function evaluateInvoiceV2(params: {
       : 'See flagged math or GST problems',
   });
 
-  // 7. Purchase Order & Deliveries matching (in ANY sequence)
+  // 7. Purchase Order & Deliveries matching (in ANY sequence, summing repeated lines, matching supplier)
   const matchedOrder = findMatchingOrder(extracted, orders, linkedOrderId);
   if (!matchedOrder) {
     notCheckedItems.push({
@@ -855,6 +1057,26 @@ export function evaluateInvoiceV2(params: {
       reason: 'No purchase order linked to this invoice',
     });
   } else {
+    // Verify invoice supplier matches order supplier
+    const orderGstin = (matchedOrder.supplierGstin || '').trim().toUpperCase();
+    const invGstin = (extracted.supplierGstin || '').trim().toUpperCase();
+    const orderNormSup = normalizeSupplierName(matchedOrder.supplierName);
+    const invNormSup = normalizeSupplierName(extracted.supplierName);
+    const orderSupplierMatches =
+      (matchedSupplier && matchedOrder.supplierId && matchedSupplier.id === matchedOrder.supplierId) ||
+      (Boolean(invGstin) && Boolean(orderGstin) && invGstin === orderGstin) ||
+      (Boolean(invNormSup) && Boolean(orderNormSup) && invNormSup === orderNormSup);
+
+    if (!orderSupplierMatches) {
+      problems.push({
+        code: 'ORDER_SUPPLIER_MISMATCH',
+        severity: 'serious',
+        title: 'Invoice supplier does not match order supplier',
+        detail: `Order ${matchedOrder.poNumber} is for ${matchedOrder.supplierName}, invoice is from ${extracted.supplierName || 'unknown supplier'}`,
+        extraPaise: 0,
+      });
+    }
+
     const orderDeliveries = deliveries.filter((d) => d.orderId === matchedOrder.id);
     const deliveredByItem = new Map<string, Decimal>();
     for (const del of orderDeliveries) {
@@ -867,12 +1089,11 @@ export function evaluateInvoiceV2(params: {
     let orderItemsOk = true;
     let orderPriceOk = true;
     let orderQtyOk = true;
+    const qtyByOrderItem = new Map<string, { poItem: OrderItemV2; totalQty: Decimal }>();
 
     for (const invLine of extracted.lineItems) {
-      const invNorm = normalizeItemName(invLine.description);
-      const poItem = matchedOrder.items.find((oi) => normalizeItemName(oi.description) === invNorm);
-
-      if (!poItem) {
+      const match = findOrderItemMatch(invLine.description, matchedOrder.items);
+      if (!match) {
         orderItemsOk = false;
         problems.push({
           code: 'ITEM_NOT_ON_ORDER',
@@ -884,8 +1105,26 @@ export function evaluateInvoiceV2(params: {
         continue;
       }
 
+      const { item: poItem, uncertain } = match;
+      if (uncertain) {
+        orderItemsOk = false;
+        problems.push({
+          code: 'ITEM_MATCH_UNCERTAIN',
+          severity: 'check',
+          title: 'Confirm item name match',
+          detail: `Invoice says "${invLine.description}", order says "${poItem.description}" — please confirm they are the same item`,
+          extraPaise: 0,
+        });
+      }
+
       const lineQty = new Decimal(invLine.qty || '0');
       matchedAllocations.push({ itemId: poItem.itemId, qty: lineQty.toString() });
+
+      const prevAgg = qtyByOrderItem.get(poItem.itemId);
+      qtyByOrderItem.set(poItem.itemId, {
+        poItem,
+        totalQty: (prevAgg?.totalQty || new Decimal(0)).plus(lineQty),
+      });
 
       // Price check: compare MONEY LOST (unit gap × quantity) in integer paise
       const allowedUnitDeltaPaise = new Decimal(poItem.unitPricePaise)
@@ -894,7 +1133,7 @@ export function evaluateInvoiceV2(params: {
         .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
         .toNumber();
       const unitGapPaise = invLine.unitPricePaise - poItem.unitPricePaise;
-      if (poItem.unitPricePaise > 0 && unitGapPaise > allowedUnitDeltaPaise) {
+      if (poItem.unitPricePaise > 0 && unitGapPaise > allowedUnitDeltaPaise && lineQty.gt(0)) {
         const moneyLostPaise = new Decimal(unitGapPaise)
           .times(lineQty)
           .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
@@ -911,9 +1150,24 @@ export function evaluateInvoiceV2(params: {
         }
       }
 
-      // Cumulative quantity check across multiple deliveries
+      // Per-item GST rate check against order item (use effective calculated rate if line & invoice rate omitted)
+      const billedGst =
+        invLine.gstRate > 0 ? invLine.gstRate : effectiveOverallRate;
+      if (poItem.gstRate > 0 && billedGst > 0 && Math.abs(billedGst - poItem.gstRate) > 0.1) {
+        problems.push({
+          code: 'GST_RATE_ORDER_MISMATCH',
+          severity: 'serious',
+          title: `GST charged at ${billedGst}% instead of ${poItem.gstRate}%`,
+          detail: `${poItem.description}: order expects ${poItem.gstRate}%, invoice charges ${billedGst}%`,
+          extraPaise: 0,
+        });
+      }
+    }
+
+    // Check aggregated quantities across repeated lines of the SAME item!
+    for (const { poItem, totalQty } of qtyByOrderItem.values()) {
       const previouslyBilled = new Decimal(poItem.billedQty || '0');
-      const cumulativeBilled = previouslyBilled.plus(lineQty);
+      const cumulativeBilled = previouslyBilled.plus(totalQty);
       const totalDelivered = deliveredByItem.get(poItem.itemId) || new Decimal(0);
       const orderedQty = new Decimal(poItem.orderedQty || '0');
 
@@ -940,43 +1194,16 @@ export function evaluateInvoiceV2(params: {
           extraPaise: overQty.times(poItem.unitPricePaise).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber(),
         });
       }
-
-      // GST rate check vs order item
-      const billedGst = invLine.gstRate > 0 ? invLine.gstRate : extracted.taxRate;
-      if (poItem.gstRate > 0 && billedGst > 0 && Math.abs(billedGst - poItem.gstRate) > 0.1) {
-        problems.push({
-          code: 'GST_RATE_ORDER_MISMATCH',
-          severity: 'serious',
-          title: `GST charged at ${billedGst}% instead of ${poItem.gstRate}%`,
-          detail: `${poItem.description}: order expects ${poItem.gstRate}%, invoice charges ${billedGst}%`,
-          extraPaise: 0,
-        });
-      }
-    }
-
-    // Fallback order-level GST rate check when invoice has no per-line gstRate
-    const poGst = matchedOrder.items[0]?.gstRate || 0;
-    if (
-      poGst > 0 &&
-      extracted.taxRate > 0 &&
-      Math.abs(extracted.taxRate - poGst) > 0.1 &&
-      !problems.some((p) => p.code === 'GST_RATE_ORDER_MISMATCH')
-    ) {
-      problems.push({
-        code: 'GST_RATE_ORDER_MISMATCH',
-        severity: 'serious',
-        title: `GST charged at ${extracted.taxRate}% instead of ${poGst}%`,
-        detail: `Order ${matchedOrder.poNumber} expects ${poGst}%, invoice charges ${extracted.taxRate}%`,
-        extraPaise: 0,
-      });
     }
 
     checkedItems.push({
       id: 'order-items',
       label: 'Items on order',
-      status: orderItemsOk ? 'ok' : 'serious',
-      statusText: orderItemsOk ? 'OK' : 'Serious',
-      detail: orderItemsOk ? `All items found on ${matchedOrder.poNumber}` : 'One or more billed items are not on the order',
+      status: orderItemsOk ? 'ok' : problems.some((p) => p.code === 'ITEM_NOT_ON_ORDER') ? 'serious' : 'check',
+      statusText: orderItemsOk ? 'OK' : problems.some((p) => p.code === 'ITEM_NOT_ON_ORDER') ? 'Serious' : 'Check',
+      detail: orderItemsOk
+        ? `All items found on ${matchedOrder.poNumber}`
+        : 'See flagged item match notes',
     });
     checkedItems.push({
       id: 'order-price',
@@ -994,7 +1221,7 @@ export function evaluateInvoiceV2(params: {
     });
   }
 
-  // 8. High-value advisory check
+  // 8. High-value advisory check (internal only — never emailed to supplier)
   if (settings.highValueThresholdPaise > 0 && extracted.totalPaise >= settings.highValueThresholdPaise) {
     problems.push({
       code: 'HIGH_VALUE_REVIEW',
@@ -1019,11 +1246,11 @@ export function evaluateInvoiceV2(params: {
   let headline = 'All checked details look good';
   let headlineNote = 'no problems found in checked items';
   let shortSummary = 'Ready for approval';
-  let comparisonTitle = 'Invoice total breakdown';
-  let expectedLabel = 'Subtotal + tax';
-  let expectedValue = formatPaise(extracted.subtotalPaise + effectiveTaxPaise, sym);
-  let actualLabel = 'Invoice total';
-  let actualValue = formatPaise(extracted.totalPaise, sym);
+  const comparisonTitle = 'Invoice total breakdown';
+  const expectedLabel = 'Subtotal + tax';
+  const expectedValue = formatPaise(extracted.subtotalPaise + effectiveTaxPaise, sym);
+  const actualLabel = 'Invoice total';
+  const actualValue = formatPaise(extracted.totalPaise, sym);
 
   if (topProblem) {
     headline = topProblem.title;
@@ -1041,10 +1268,40 @@ export function evaluateInvoiceV2(params: {
   const status: 'needs_check' | 'waiting_approval' =
     problems.length > 0 ? 'needs_check' : 'waiting_approval';
 
-  const emailIssues = problems.map((p, idx) => `${idx + 1}. ${p.title}: ${p.detail}`).join('\n');
+  // Supplier-facing email: ONLY problems the supplier can fix!
+  // NEVER include review limits, AI warnings, fraud checks, duplicates, or saved bank details.
+  const SUPPLIER_FIXABLE_CODES = new Set<VerificationProblem['code']>([
+    'PRICE_OVERCHARGE',
+    'ITEM_NOT_ON_ORDER',
+    'ITEM_MATCH_UNCERTAIN',
+    'QTY_EXCEEDS_RECEIVED',
+    'QTY_EXCEEDS_ORDERED',
+    'GST_AMOUNT_MISMATCH',
+    'GST_RATE_DISALLOWED',
+    'GST_RATE_ORDER_MISMATCH',
+    'TAX_TYPE_MISMATCH',
+    'TOTAL_MATH_MISMATCH',
+    'SUBTOTAL_MISMATCH',
+    'LINE_ITEM_MATH_ERROR',
+    'INVALID_GSTIN',
+    'MISSING_REQUIRED_FIELDS',
+    'MISSING_LINE_DETAILS',
+    'ORDER_SUPPLIER_MISMATCH',
+  ]);
+  const supplierProblems = problems.filter((p) => SUPPLIER_FIXABLE_CODES.has(p.code));
+  const bankChangeCallNotice = hasBankIssue
+    ? 'Do not email about a bank account change. Call the supplier on the saved phone number to confirm.'
+    : '';
+
+  const emailIssues = supplierProblems
+    .map((p, idx) => `${idx + 1}. ${p.title}: ${p.detail}`)
+    .join('\n');
+
   const emailDraft = emailIssues
-    ? `Hi ${extracted.supplierName || 'Supplier'},\n\nWe reviewed invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)}) and found the following items to resolve:\n\n${emailIssues}\n\nPlease send an updated invoice or confirm.\n\nThank you.`
-    : `Hi ${extracted.supplierName || 'Supplier'},\n\nCould you please confirm the details on invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)})?\n\nThank you.`;
+    ? `Hi ${extracted.supplierName || 'Supplier'},\n\nWe checked invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)}) and found these items to correct:\n\n${emailIssues}\n\nPlease share a corrected invoice.\n\nThank you.`
+    : hasBankIssue
+      ? ''
+      : `Hi ${extracted.supplierName || 'Supplier'},\n\nCould you please confirm the details on invoice ${extracted.invoiceNumber || ''} (total ${formatPaise(extracted.totalPaise, sym)})?\n\nThank you.`;
 
   return {
     status,
@@ -1066,5 +1323,6 @@ export function evaluateInvoiceV2(params: {
     matchedAllocations,
     promptInjectionDetected,
     emailDraft: emailDraft.slice(0, 3000),
+    bankChangeCallNotice: bankChangeCallNotice || undefined,
   };
 }

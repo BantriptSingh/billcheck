@@ -1,33 +1,14 @@
-import { ref, uploadBytes } from 'firebase/storage';
-import { storage } from './firebase';
+import { apiRequest } from './apiClient';
 
 const MAX_IMAGE_EDGE_PX = 2500;
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
-function makeInvoiceId(): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-      : Math.random().toString(36).slice(2, 18);
-  return `inv-${rand}`;
-}
-
-function sanitizeFileName(name: string, fallbackExt: string): string {
-  const base = (name || `invoice.${fallbackExt}`)
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
-  return base || `invoice.${fallbackExt}`;
-}
-
-async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentType: string; ext: string }> {
+async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentType: string }> {
   const mime = file.type.toLowerCase();
   if (!mime.startsWith('image/') || mime === 'image/gif') {
     return {
       blob: file,
       contentType: mime || 'application/octet-stream',
-      ext: mime === 'application/pdf' ? 'pdf' : 'bin',
     };
   }
 
@@ -48,7 +29,6 @@ async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentTyp
       return {
         blob: file,
         contentType: mime,
-        ext: mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg',
       };
     }
 
@@ -61,7 +41,7 @@ async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentTyp
     canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      return { blob: file, contentType: mime, ext: 'jpg' };
+      return { blob: file, contentType: mime };
     }
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
@@ -77,7 +57,6 @@ async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentTyp
     return {
       blob: outBlob,
       contentType: outType,
-      ext: outType === 'image/png' ? 'png' : 'jpg',
     };
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -87,10 +66,10 @@ async function shrinkImageIfNeeded(file: File): Promise<{ blob: Blob; contentTyp
 export async function uploadInvoiceToStorage(
   companyId: string,
   file: File
-): Promise<{ invoiceId: string; storagePath: string; previewObjectUrl: string }> {
+): Promise<{ storagePath: string; previewObjectUrl: string }> {
   const isPdf = file.type === 'application/pdf';
   if (!file.type.startsWith('image/') && !isPdf) {
-    throw new Error('Please choose a photo (JPG, PNG, WebP) or PDF invoice.');
+    throw new Error('Please choose a photo (JPG, PNG, WebP, HEIC) or PDF invoice.');
   }
 
   const prepared = await shrinkImageIfNeeded(file);
@@ -98,19 +77,33 @@ export async function uploadInvoiceToStorage(
     throw new Error('Please pick a photo or PDF smaller than 10 MB.');
   }
 
-  const invoiceId = makeInvoiceId();
-  const safeName = sanitizeFileName(file.name, prepared.ext);
-  const storagePath = `companies/${companyId}/invoices/${invoiceId}/${safeName}`;
-  const storageRef = ref(storage, storagePath);
-
-  await uploadBytes(storageRef, prepared.blob, {
-    contentType: prepared.contentType,
-    customMetadata: {
+  // Request a short-lived server-issued V4 signed upload URL (direct browser storage access is denied)
+  const signed = await apiRequest<{
+    uploadUrl: string;
+    storagePath: string;
+    contentType: string;
+  }>('/api/invoices/upload-url', {
+    method: 'POST',
+    body: {
       companyId,
-      invoiceId,
+      contentType: prepared.contentType,
+      sizeBytes: prepared.blob.size,
+      fileName: file.name || (isPdf ? 'invoice.pdf' : 'invoice.jpg'),
     },
   });
 
+  const putRes = await fetch(signed.uploadUrl, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': signed.contentType || prepared.contentType,
+    },
+    body: prepared.blob,
+  });
+
+  if (!putRes.ok) {
+    throw new Error('Could not upload the invoice file. Please try again.');
+  }
+
   const previewObjectUrl = URL.createObjectURL(prepared.blob);
-  return { invoiceId, storagePath, previewObjectUrl };
+  return { storagePath: signed.storagePath, previewObjectUrl };
 }

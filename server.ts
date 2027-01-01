@@ -20,8 +20,13 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    if (fs.existsSync(distPath)) {
+    const candidates = [
+      path.resolve(__dirname, 'dist'),
+      path.resolve(__dirname, '..', 'dist'),
+      path.resolve(process.cwd(), 'dist'),
+    ];
+    const distPath = candidates.find((p) => fs.existsSync(path.join(p, 'index.html')));
+    if (distPath) {
       app.use(express.static(distPath));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));

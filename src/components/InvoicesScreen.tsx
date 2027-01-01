@@ -12,6 +12,9 @@ interface InvoicesScreenProps {
   theme: ThemeMode;
   onSelectInvoice: (invoice: InvoiceRecord) => void;
   onOpenAdd: () => void;
+  hasMoreInvoices?: boolean;
+  loadingMoreInvoices?: boolean;
+  onLoadMoreInvoices?: () => void;
 }
 
 function getInvoiceSeverity(inv: InvoiceRecord): Severity {
@@ -31,6 +34,9 @@ export function InvoicesScreen({
   theme,
   onSelectInvoice,
   onOpenAdd,
+  hasMoreInvoices = false,
+  loadingMoreInvoices = false,
+  onLoadMoreInvoices,
 }: InvoicesScreenProps) {
   const [showApproved, setShowApproved] = useState(false);
   const [showSentBack, setShowSentBack] = useState(false);
@@ -217,6 +223,19 @@ export function InvoicesScreen({
           statusText="Approved"
           onSelectInvoice={onSelectInvoice}
         />
+      )}
+
+      {hasMoreInvoices && onLoadMoreInvoices && (
+        <div className="pt-xs">
+          <button
+            type="button"
+            disabled={loadingMoreInvoices}
+            onClick={onLoadMoreInvoices}
+            className="inline-flex items-center justify-center min-h-[44px] px-lg rounded-full bg-surface text-on-surface border border-outline font-label text-label-sm hover:bg-surface-container disabled:opacity-60"
+          >
+            {loadingMoreInvoices ? 'Loading...' : 'Load older invoices'}
+          </button>
+        </div>
       )}
     </main>
   );

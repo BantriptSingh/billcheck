@@ -332,6 +332,11 @@ export function InvoiceResultScreen({
           {/* Two-person bank confirmation box */}
           {hasBankProblem && !invoice.bankChangeConfirmed && (
             <div className="bg-surface border border-outline rounded-lg p-md sm:p-lg flex flex-col gap-md">
+              {invoice.bankChangeCallNotice && (
+                <div className="rounded-md border border-status-serious bg-status-serious-bg p-sm text-label-sm text-status-serious">
+                  {invoice.bankChangeCallNotice}
+                </div>
+              )}
               {canConfirmBank ? (
                 !confirmingBank ? (
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-md">

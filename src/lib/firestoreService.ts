@@ -11,6 +11,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { apiRequest } from './apiClient';
 import {
   DEFAULT_COMPANY_SETTINGS,
   OFFICIAL_GST_RATES_INDIA,
@@ -126,9 +127,55 @@ export async function loadPendingInvitesForEmail(email: string): Promise<TeamInv
   }
 }
 
+export async function loadInvoicesPage(
+  companyId: string,
+  options: { limit?: number; cursor?: string | null } = {}
+): Promise<{
+  invoices: InvoiceRecord[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}> {
+  const params = new URLSearchParams({
+    companyId,
+    limit: String(options.limit ?? 25),
+  });
+  if (options.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  return apiRequest<{
+    invoices: InvoiceRecord[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }>(`/api/invoices?${params.toString()}`);
+}
+
+export async function loadOrdersPage(
+  companyId: string,
+  options: { limit?: number; cursor?: string | null } = {}
+): Promise<{
+  orders: OrderV2[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}> {
+  const params = new URLSearchParams({
+    companyId,
+    limit: String(options.limit ?? 25),
+  });
+  if (options.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  return apiRequest<{
+    orders: OrderV2[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }>(`/api/orders?${params.toString()}`);
+}
+
 export async function loadCompanyWorkspace(companyId: string): Promise<{
   company: Company | null;
   invoices: InvoiceRecord[];
+  nextInvoicesCursor: string | null;
+  hasMoreInvoices: boolean;
   orders: OrderV2[];
   deliveries: OrderDeliveryV2[];
   suppliers: SupplierV2[];
@@ -136,12 +183,12 @@ export async function loadCompanyWorkspace(companyId: string): Promise<{
   invites: TeamInvite[];
 }> {
   try {
-    const [coSnap, invSnap, ordSnap, delSnap, supSnap, memSnap, inviteSnap] = await Promise.all([
+    const [coSnap, invPage, ordPage, delSnap, supSnap, memSnap, inviteSnap] = await Promise.all([
       getDoc(doc(db, 'companies', companyId)),
-      getDocs(query(collection(db, 'companies', companyId, 'invoices'), limit(200))),
-      getDocs(query(collection(db, 'companies', companyId, 'orders'), limit(200))),
-      getDocs(query(collection(db, 'companies', companyId, 'deliveries'), limit(200))),
-      getDocs(query(collection(db, 'companies', companyId, 'suppliers'), limit(200))),
+      loadInvoicesPage(companyId, { limit: 25 }),
+      loadOrdersPage(companyId, { limit: 25 }),
+      getDocs(query(collection(db, 'companies', companyId, 'deliveries'), limit(50))),
+      getDocs(query(collection(db, 'companies', companyId, 'suppliers'), limit(50))),
       getDocs(query(collection(db, 'companies', companyId, 'members'), limit(50))),
       getDocs(query(collection(db, 'invites'), where('companyId', '==', companyId), limit(50))),
     ]);
@@ -150,18 +197,22 @@ export async function loadCompanyWorkspace(companyId: string): Promise<{
       ? normalizeCompanyDoc(coSnap.data() as Record<string, unknown>, companyId)
       : null;
 
-    const invoices = invSnap.docs
-      .map((d) => d.data() as InvoiceRecord)
-      .filter((inv) => !inv.archived)
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-
-    const orders = ordSnap.docs.map((d) => d.data() as OrderV2);
     const deliveries = delSnap.docs.map((d) => d.data() as OrderDeliveryV2);
     const suppliers = supSnap.docs.map((d) => d.data() as SupplierV2);
     const members = memSnap.docs.map((d) => d.data() as CompanyMember);
     const invites = inviteSnap.docs.map((d) => d.data() as TeamInvite);
 
-    return { company, invoices, orders, deliveries, suppliers, members, invites };
+    return {
+      company,
+      invoices: invPage.invoices,
+      nextInvoicesCursor: invPage.nextCursor,
+      hasMoreInvoices: invPage.hasMore,
+      orders: ordPage.orders,
+      deliveries,
+      suppliers,
+      members,
+      invites,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `companies/${companyId}`);
   }

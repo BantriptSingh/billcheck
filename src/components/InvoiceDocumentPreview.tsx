@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { InvoiceRecord } from '../types/invoice';
 import { formatPaise } from '../lib/verification';
 import { fetchAuthorizedFileObjectUrl } from '../lib/apiClient';
@@ -12,6 +12,53 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
   const [openingFile, setOpeningFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [authorizedUrl, setAuthorizedUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setImageFailed(false);
+    setFileError(null);
+
+    if (
+      invoice.sessionPreviewUrl ||
+      invoice.sourceType === 'pdf' ||
+      !invoice.storagePath ||
+      !invoice.companyId ||
+      !invoice.id
+    ) {
+      setAuthorizedUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    setOpeningFile(true);
+
+    void fetchAuthorizedFileObjectUrl(
+      `/api/invoices/${encodeURIComponent(invoice.id)}/file?companyId=${encodeURIComponent(invoice.companyId)}`
+    )
+      .then(({ url }) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setAuthorizedUrl(url);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFileError(err instanceof Error ? err.message : 'Could not open the original photo.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setOpeningFile(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [invoice.id, invoice.companyId, invoice.storagePath, invoice.sessionPreviewUrl, invoice.sourceType]);
 
   const previewUrl = authorizedUrl || invoice.sessionPreviewUrl;
   const showSessionImage =

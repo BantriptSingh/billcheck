@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import type { Unsubscribe } from 'firebase/firestore';
 import { auth, googleProvider } from './lib/firebase';
 import { apiRequest } from './lib/apiClient';
 import { uploadInvoiceToStorage } from './lib/storageUpload';
 import {
   loadCompanyWorkspace,
+  loadInvoicesPage,
   loadPendingInvitesForEmail,
   loadUserProfile,
-  subscribeToInvoice,
   updateUserTheme,
 } from './lib/firestoreService';
 import type {
@@ -49,6 +48,13 @@ const INITIAL_CHECKING_STEPS: CheckingStepRecord[] = [
   { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
 ];
 
+function makeRequestKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try {
@@ -88,6 +94,9 @@ function BillCheckApp() {
   const [screen, setScreen] = useState<ScreenName>('invoices');
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [nextInvoicesCursor, setNextInvoicesCursor] = useState<string | null>(null);
+  const [hasMoreInvoices, setHasMoreInvoices] = useState(false);
+  const [loadingMoreInvoices, setLoadingMoreInvoices] = useState(false);
   const [, setOrders] = useState<OrderV2[]>([]);
   const [, setDeliveries] = useState<OrderDeliveryV2[]>([]);
   const [, setSuppliers] = useState<SupplierV2[]>([]);
@@ -106,22 +115,13 @@ function BillCheckApp() {
   const [unreadableReason, setUnreadableReason] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<string | null>(null);
 
-  const activeCheckUnsubRef = useRef<Unsubscribe | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-
-  const stopCheckListener = useCallback(() => {
-    if (activeCheckUnsubRef.current) {
-      activeCheckUnsubRef.current();
-      activeCheckUnsubRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     return () => {
-      stopCheckListener();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [stopCheckListener]);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('theme-genz', theme === 'genz');
@@ -155,6 +155,8 @@ function BillCheckApp() {
         setPendingUserInvites(myInvites);
         setCompany(null);
         setInvoices([]);
+        setNextInvoicesCursor(null);
+        setHasMoreInvoices(false);
         setOrders([]);
         setDeliveries([]);
         setSuppliers([]);
@@ -166,6 +168,8 @@ function BillCheckApp() {
       const ws = await loadCompanyWorkspace(userProfile.companyId);
       setCompany(ws.company);
       setInvoices(ws.invoices);
+      setNextInvoicesCursor(ws.nextInvoicesCursor);
+      setHasMoreInvoices(ws.hasMoreInvoices);
       setOrders(ws.orders);
       setDeliveries(ws.deliveries);
       setSuppliers(ws.suppliers);
@@ -186,10 +190,11 @@ function BillCheckApp() {
       if (user) {
         void hydrateWorkspace(user);
       } else {
-        stopCheckListener();
         setProfile(null);
         setCompany(null);
         setInvoices([]);
+        setNextInvoicesCursor(null);
+        setHasMoreInvoices(false);
         setOrders([]);
         setDeliveries([]);
         setSuppliers([]);
@@ -202,7 +207,7 @@ function BillCheckApp() {
       }
     });
     return unsub;
-  }, [hydrateWorkspace, stopCheckListener]);
+  }, [hydrateWorkspace]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -224,7 +229,6 @@ function BillCheckApp() {
   };
 
   const handleSignOut = async () => {
-    stopCheckListener();
     await signOut(auth);
   };
 
@@ -244,6 +248,7 @@ function BillCheckApp() {
     if (!fbUser) return;
     const res = await apiRequest<{ company: Company; member: CompanyMember }>('/api/companies', {
       method: 'POST',
+      idempotencyKey: makeRequestKey(),
       body: { name: companyName, gstin },
     });
     setCompany(res.company);
@@ -257,6 +262,8 @@ function BillCheckApp() {
       theme,
     });
     setInvoices([]);
+    setNextInvoicesCursor(null);
+    setHasMoreInvoices(false);
     setOrders([]);
     setDeliveries([]);
     setSuppliers([]);
@@ -311,22 +318,42 @@ function BillCheckApp() {
     };
   }, [invoices, selectedInvoiceId, sessionPreviews]);
 
+  const handleLoadMoreInvoices = async () => {
+    if (!company || !nextInvoicesCursor || loadingMoreInvoices) return;
+    setLoadingMoreInvoices(true);
+    try {
+      const page = await loadInvoicesPage(company.id, {
+        limit: 25,
+        cursor: nextInvoicesCursor,
+      });
+      setInvoices((prev) => {
+        const seen = new Set(prev.map((i) => i.id));
+        const extra = page.invoices.filter((i) => !seen.has(i.id));
+        return [...prev, ...extra];
+      });
+      setNextInvoicesCursor(page.nextCursor);
+      setHasMoreInvoices(page.hasMore);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not load older invoices.');
+    } finally {
+      setLoadingMoreInvoices(false);
+    }
+  };
+
   const handleUploadFile = async (file: File, sourceType: SourceType) => {
     if (!fbUser || !company) return;
     setShowUploadModal(false);
     setUnreadableReason(undefined);
     setCheckError(null);
-    stopCheckListener();
 
     setCheckingSteps(INITIAL_CHECKING_STEPS);
     setScreen('checking');
 
+    let previewObjectUrl = '';
     try {
-      // 1. Shrink photo (max 2500px) and upload directly to company path in Firebase Storage
-      const { invoiceId, storagePath, previewObjectUrl } = await uploadInvoiceToStorage(
-        company.id,
-        file
-      );
+      // 1. Shrink photo (max 2500px) and upload using a server-issued short-lived signed upload URL
+      const uploaded = await uploadInvoiceToStorage(company.id, file);
+      previewObjectUrl = uploaded.previewObjectUrl;
 
       setCheckingSteps([
         { id: 'upload', label: 'Upload file safely', state: 'done', status: 'ok', statusText: 'OK' },
@@ -336,17 +363,7 @@ function BillCheckApp() {
         { id: 'orders', label: 'Compare bank, supplier, and orders', state: 'waiting' },
       ]);
 
-      // 2. Listen to real server-persisted checkingSteps in Firestore (zero timers!)
-      activeCheckUnsubRef.current = subscribeToInvoice(company.id, invoiceId, (liveInv) => {
-        if (liveInv.checkingSteps && liveInv.checkingSteps.length > 0) {
-          setCheckingSteps([
-            { id: 'upload', label: 'Upload file safely', state: 'done', status: 'ok', statusText: 'OK' },
-            ...liveInv.checkingSteps,
-          ]);
-        }
-      });
-
-      // 3. Send ONLY the Storage path to the server API
+      // 2. Send ONLY the Storage path; the server creates the invoice ID and checks all steps
       const payload = await apiRequest<{
         readable: boolean;
         reason?: string;
@@ -355,15 +372,13 @@ function BillCheckApp() {
         method: 'POST',
         body: {
           companyId: company.id,
-          invoiceId,
-          storagePath,
+          storagePath: uploaded.storagePath,
           sourceType,
         },
       });
 
-      stopCheckListener();
-
       if (!payload.readable) {
+        if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
         setUnreadableReason(payload.reason || undefined);
         setScreen('unreadable');
         return;
@@ -378,9 +393,10 @@ function BillCheckApp() {
         return;
       }
 
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
       setCheckError('Could not finish checking. Please try again.');
     } catch (err) {
-      stopCheckListener();
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
       setCheckingSteps((prev) =>
         prev.map((step) =>
           step.state === 'running'
@@ -461,6 +477,7 @@ function BillCheckApp() {
     if (!company || !selectedInvoice) return;
     const { order } = await apiRequest<{ order: OrderV2 }>('/api/orders', {
       method: 'POST',
+      idempotencyKey: makeRequestKey(),
       body: {
         companyId: company.id,
         poNumber: input.poNumber,
@@ -473,6 +490,7 @@ function BillCheckApp() {
     if (input.deliveredItems.length > 0) {
       await apiRequest(`/api/orders/${encodeURIComponent(order.id)}/deliveries`, {
         method: 'POST',
+        idempotencyKey: makeRequestKey(),
         body: {
           companyId: company.id,
           receivedDate: new Date().toISOString().slice(0, 10),
@@ -508,6 +526,7 @@ function BillCheckApp() {
     if (!company) return;
     const { invite } = await apiRequest<{ invite: TeamInvite }>('/api/invites', {
       method: 'POST',
+      idempotencyKey: makeRequestKey(),
       body: { companyId: company.id, email, role },
     });
     setInvites((prev) => [invite, ...prev]);
@@ -643,7 +662,6 @@ function BillCheckApp() {
             <button
               type="button"
               onClick={() => {
-                stopCheckListener();
                 setScreen('invoices');
               }}
               className="text-left font-headline text-title-lg text-on-surface hover:opacity-80 transition-opacity"
@@ -663,7 +681,6 @@ function BillCheckApp() {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    stopCheckListener();
                     setScreen(item.id);
                   }}
                   aria-current={active ? 'page' : undefined}
@@ -694,7 +711,6 @@ function BillCheckApp() {
             <button
               type="button"
               onClick={() => {
-                stopCheckListener();
                 setScreen('invoices');
               }}
               className="inline-flex items-center gap-xs text-on-background font-label text-label-lg hover:opacity-80 transition-opacity whitespace-nowrap shrink-0"
@@ -730,6 +746,9 @@ function BillCheckApp() {
               sentBackInvoices={sentBackInvoices}
               userRole={userRole}
               theme={theme}
+              hasMoreInvoices={hasMoreInvoices}
+              loadingMoreInvoices={loadingMoreInvoices}
+              onLoadMoreInvoices={() => void handleLoadMoreInvoices()}
               onSelectInvoice={(inv) => {
                 setSelectedInvoiceId(inv.id);
                 setScreen('result');
@@ -743,7 +762,6 @@ function BillCheckApp() {
               steps={checkingSteps}
               error={checkError}
               onCancel={() => {
-                stopCheckListener();
                 setCheckError(null);
                 setScreen('invoices');
               }}

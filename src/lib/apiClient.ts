@@ -13,6 +13,7 @@ export async function apiRequest<T = Record<string, unknown>>(
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
+    idempotencyKey?: string;
   } = {}
 ): Promise<T> {
   const token = await getFreshIdToken();
@@ -21,6 +22,9 @@ export async function apiRequest<T = Record<string, unknown>>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
   };
+  if (options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
+  }
   let body: string | undefined;
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';

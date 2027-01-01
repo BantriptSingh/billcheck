@@ -34,6 +34,8 @@ export function SendBackPanel({
   if (!invoice) return null;
 
   const isGenZ = theme === 'genz';
+  const bankNotice = invoice.bankChangeCallNotice?.trim() || '';
+  const noSupplierEmailAllowed = Boolean(bankNotice) && !invoice.emailDraft?.trim();
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-end md:flex-row md:justify-end">
@@ -57,7 +59,11 @@ export function SendBackPanel({
               id="send-back-title"
               className="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface"
             >
-              {isGenZ ? 'Receipt reply' : 'Email to supplier'}
+              {noSupplierEmailAllowed
+                ? 'Call supplier first'
+                : isGenZ
+                  ? 'Receipt reply'
+                  : 'Email to supplier'}
             </h2>
             <button
               type="button"
@@ -69,30 +75,49 @@ export function SendBackPanel({
             </button>
           </div>
 
-          <div className="flex flex-col gap-sm">
-            <label
-              htmlFor="supplier-email-editor"
-              className="font-label text-label-md text-on-surface-variant"
-            >
-              To: {invoice.supplierName}
-            </label>
-            <textarea
-              id="supplier-email-editor"
-              rows={9}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              className="w-full rounded-lg bg-background border border-outline p-md font-body text-body-md text-on-background focus:outline-none focus:ring-2 focus:ring-primary resize-y"
-            />
-          </div>
+          {bankNotice && (
+            <div className="rounded-lg border border-status-serious bg-status-serious-bg p-md text-body-md text-status-serious">
+              {bankNotice}
+            </div>
+          )}
+
+          {!noSupplierEmailAllowed && (
+            <div className="flex flex-col gap-sm">
+              <label
+                htmlFor="supplier-email-editor"
+                className="font-label text-label-md text-on-surface-variant"
+              >
+                To: {invoice.supplierName}
+              </label>
+              <textarea
+                id="supplier-email-editor"
+                rows={9}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                className="w-full rounded-lg bg-background border border-outline p-md font-body text-body-md text-on-background focus:outline-none focus:ring-2 focus:ring-primary resize-y"
+              />
+            </div>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => onCopyAndSendBack(invoice, draft)}
-          className="w-full inline-flex items-center justify-center min-h-[52px] px-lg py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 transition-opacity btn-pop"
-        >
-          <span>{isGenZ ? 'Copy & bounce it back' : 'Copy email and send back'}</span>
-        </button>
+        {noSupplierEmailAllowed ? (
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full inline-flex items-center justify-center min-h-[52px] px-lg py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 transition-opacity btn-pop"
+          >
+            <span>Close</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!draft.trim()}
+            onClick={() => onCopyAndSendBack(invoice, draft)}
+            className="w-full inline-flex items-center justify-center min-h-[52px] px-lg py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 transition-opacity disabled:opacity-50 btn-pop"
+          >
+            <span>{isGenZ ? 'Copy & bounce it back' : 'Copy email and send back'}</span>
+          </button>
+        )}
       </section>
     </div>
   );
