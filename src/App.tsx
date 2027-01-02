@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from './lib/firebase';
 import { prepareInvoiceUpload } from './lib/storageUpload';
+import { formatDisplayDate } from './lib/verification';
 import {
   acceptTeamInvite,
   approveInvoiceRecord,
@@ -417,7 +418,7 @@ function BillCheckApp() {
 
   const handleCreateCompany = async (companyName: string, gstin: string) => {
     if (!fbUser) return;
-    const res = await createCompanyWorkspace(fbUser, {
+    const res = await createCompanyWorkspace({
       name: companyName,
       gstin,
       theme,
@@ -444,7 +445,7 @@ function BillCheckApp() {
 
   const handleAcceptInvite = async (invite: TeamInvite) => {
     if (!fbUser) return;
-    await acceptTeamInvite(fbUser, invite, theme);
+    await acceptTeamInvite(invite.id, theme);
     await hydrateWorkspace(fbUser);
     navigateTo('invoices', null);
     showToast(`Joined ${invite.companyName}`);
@@ -460,9 +461,8 @@ function BillCheckApp() {
 
   const isSoloOwner = useMemo(() => {
     if (userRole !== 'owner') return false;
-    const reportedCount = company?.memberCount ?? members.length;
-    return members.length <= 1 && reportedCount <= 1;
-  }, [userRole, members.length, company?.memberCount]);
+    return members.length === 1;
+  }, [userRole, members.length]);
 
   const openInvoices = useMemo(
     () =>
@@ -544,13 +544,9 @@ function BillCheckApp() {
       previewObjectUrl = prepared.previewObjectUrl;
 
       const payload = await checkAndSaveInvoice({
-        company,
-        actorUid: fbUser.uid,
+        companyId: company.id,
         prepared,
         sourceType,
-        suppliers,
-        orders,
-        deliveries,
         onSteps: setCheckingSteps,
       });
 
@@ -563,7 +559,9 @@ function BillCheckApp() {
 
       if (payload.invoice) {
         const saved = payload.invoice;
-        setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewObjectUrl }));
+        if (previewObjectUrl) {
+          setSessionPreviews((prev) => ({ ...prev, [saved.id]: previewObjectUrl }));
+        }
         setInvoices((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
         if (payload.deduplicated) {
           showToast('Already checked — opened the existing invoice');
@@ -595,26 +593,12 @@ function BillCheckApp() {
 
   const handleApproveInvoice = async (inv: InvoiceRecord, reason?: string) => {
     if (!company || !fbUser) return;
-    await approveInvoiceRecord({
-      company,
-      actorUid: fbUser.uid,
-      invoice: inv,
+    const updated = await approveInvoiceRecord({
+      companyId: company.id,
+      invoiceId: inv.id,
       reason,
-      isSoloOwner,
     });
-    setInvoices((prev) =>
-      prev.map((item) =>
-        item.id === inv.id
-          ? {
-              ...item,
-              status: 'approved',
-              decisionBy: fbUser.uid,
-              decisionReason: reason || item.decisionReason,
-              decidedAt: new Date().toISOString(),
-            }
-          : item
-      )
-    );
+    setInvoices((prev) => prev.map((item) => (item.id === inv.id ? { ...item, ...updated } : item)));
     showToast(`${inv.supplierName || 'Invoice'} approved`);
     void hydrateWorkspace(fbUser, true);
   };
@@ -624,25 +608,12 @@ function BillCheckApp() {
     const copied = await copyToClipboard(emailText);
     setSendBackInvoice(null);
     try {
-      await sendBackInvoiceRecord({
+      const updated = await sendBackInvoiceRecord({
         companyId: company.id,
-        actorUid: fbUser.uid,
         invoiceId: inv.id,
         emailDraft: emailText,
       });
-      setInvoices((prev) =>
-        prev.map((item) =>
-          item.id === inv.id
-            ? {
-                ...item,
-                status: 'sent_back',
-                decisionBy: fbUser.uid,
-                emailDraft: emailText,
-                decidedAt: new Date().toISOString(),
-              }
-            : item
-        )
-      );
+      setInvoices((prev) => prev.map((item) => (item.id === inv.id ? { ...item, ...updated } : item)));
       showToast(copied ? 'Email copied and invoice sent back' : 'Invoice sent back');
       void hydrateWorkspace(fbUser, true);
     } catch (err) {
@@ -654,7 +625,6 @@ function BillCheckApp() {
     if (!company || !fbUser) return;
     await archiveInvoiceRecord({
       companyId: company.id,
-      actorUid: fbUser.uid,
       invoiceId: inv.id,
     });
     setInvoices((prev) => prev.filter((item) => item.id !== inv.id));
@@ -664,26 +634,18 @@ function BillCheckApp() {
 
   const handleSaveOrder = async (input: SaveOrderInput) => {
     if (!company || !fbUser) return;
-    const { order, delivery } = await createOrderWithDelivery(
-      company.id,
-      fbUser.uid,
-      input,
-      suppliers
-    );
+    const { order, delivery } = await createOrderWithDelivery(company.id, input);
     const nextDeliveries = delivery ? [delivery, ...deliveries] : deliveries;
     setOrders((prev) => [order, ...prev]);
     if (delivery) setDeliveries(nextDeliveries);
 
     if (orderModalInvoice) {
       const updated = await recheckInvoiceWithOrder({
-        company,
-        actorUid: fbUser.uid,
-        invoice: orderModalInvoice,
-        order,
-        deliveries: nextDeliveries,
-        suppliers,
+        companyId: company.id,
+        invoiceId: orderModalInvoice.id,
+        orderId: order.id,
       });
-      setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setInvoices((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
       showToast('Order saved and invoice re-checked');
     } else {
       showToast('Purchase order saved');
@@ -693,29 +655,22 @@ function BillCheckApp() {
   const handleLinkExistingOrder = async (order: OrderV2) => {
     if (!company || !selectedInvoice || !fbUser) return;
     const updated = await recheckInvoiceWithOrder({
-      company,
-      actorUid: fbUser.uid,
-      invoice: selectedInvoice,
-      order,
-      deliveries,
-      suppliers,
+      companyId: company.id,
+      invoiceId: selectedInvoice.id,
+      orderId: order.id,
     });
-    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
     showToast('Order linked and invoice re-checked');
   };
 
   const handleConfirmBankChange = async (note: string) => {
     if (!company || !selectedInvoice || !fbUser) return;
-    await confirmBankAccountChange({
-      company,
-      actorUid: fbUser.uid,
-      invoice: selectedInvoice,
+    const updated = await confirmBankAccountChange({
+      companyId: company.id,
+      invoiceId: selectedInvoice.id,
       note,
-      suppliers,
-      orders,
-      deliveries,
-      isSoloOwner,
     });
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
     await hydrateWorkspace(fbUser, true);
     showToast('Bank account confirmed');
   };
@@ -723,31 +678,23 @@ function BillCheckApp() {
   const handleConfirmItemMatch = async (invoiceItemDesc: string, orderItemId: string) => {
     if (!company || !selectedInvoice || !fbUser) return;
     const updated = await confirmInvoiceItemMatch({
-      company,
-      actorUid: fbUser.uid,
-      invoice: selectedInvoice,
+      companyId: company.id,
+      invoiceId: selectedInvoice.id,
       invoiceItemDesc,
       orderItemId,
-      orders,
-      deliveries,
-      suppliers,
     });
-    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
     showToast('Item match confirmed and invoice re-checked');
   };
 
   const handleEditInvoice = async (edits: EditedInvoicePayload) => {
     if (!company || !selectedInvoice || !fbUser) return;
     const updated = await editInvoiceAndRecheck({
-      company,
-      actorUid: fbUser.uid,
-      invoice: selectedInvoice,
+      companyId: company.id,
+      invoiceId: selectedInvoice.id,
       edits,
-      orders,
-      deliveries,
-      suppliers,
     });
-    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setInvoices((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
     showToast('Details updated and invoice re-checked');
   };
 
@@ -758,39 +705,27 @@ function BillCheckApp() {
     dueDate?: string;
   }) => {
     if (!company || !fbUser) return;
-    await markInvoicePaid({
+    const updated = await markInvoicePaid({
       companyId: company.id,
-      actorUid: fbUser.uid,
       ...input,
     });
     setInvoices((prev) =>
-      prev.map((inv) =>
-        inv.id === input.invoiceId
-          ? {
-              ...inv,
-              paidAt: input.paidAt,
-              paymentReference: input.paymentReference,
-              paidBy: fbUser.uid,
-              dueDate: input.dueDate !== undefined ? input.dueDate : inv.dueDate,
-            }
-          : inv
-      )
+      prev.map((inv) => (inv.id === input.invoiceId ? { ...inv, ...updated } : inv))
     );
     showToast('Invoice marked as paid');
   };
 
   const handleUpdateInvoiceDueDate = async (invoiceId: string, dueDate: string) => {
     if (!company || !fbUser) return;
-    await updateInvoiceDueDate({
+    const updated = await updateInvoiceDueDate({
       companyId: company.id,
-      actorUid: fbUser.uid,
       invoiceId,
       dueDate,
     });
     setInvoices((prev) =>
-      prev.map((inv) => (inv.id === invoiceId ? { ...inv, dueDate } : inv))
+      prev.map((inv) => (inv.id === invoiceId ? { ...inv, ...updated } : inv))
     );
-    showToast(dueDate ? `Due date set to ${dueDate}` : 'Due date cleared');
+    showToast(dueDate ? `Due date set to ${formatDisplayDate(dueDate)}` : 'Due date cleared');
   };
 
   const handleRecordDelivery = async (input: {
@@ -801,7 +736,6 @@ function BillCheckApp() {
     if (!company || !fbUser) return;
     const created = await recordOrderDelivery({
       companyId: company.id,
-      actorUid: fbUser.uid,
       ...input,
     });
     setDeliveries((prev) => [created, ...prev]);
@@ -817,8 +751,10 @@ function BillCheckApp() {
     if (!company || !fbUser) return;
     const saved = await upsertSupplierContact({
       companyId: company.id,
-      actorUid: fbUser.uid,
-      ...input,
+      supplierId: input.existing?.id,
+      name: input.name,
+      gstin: input.gstin,
+      phone: input.phone,
     });
     setSuppliers((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
     showToast(input.existing ? 'Supplier updated' : 'Supplier added');
@@ -828,11 +764,8 @@ function BillCheckApp() {
     if (!company || !fbUser) return;
     await mergeDuplicateSuppliers({
       companyId: company.id,
-      actorUid: fbUser.uid,
-      primary,
-      duplicate,
-      invoices,
-      orders,
+      primaryId: primary.id,
+      duplicateId: duplicate.id,
     });
     await hydrateWorkspace(fbUser, true);
     showToast(`Merged "${duplicate.name}" into "${primary.name}"`);
@@ -840,14 +773,14 @@ function BillCheckApp() {
 
   const handleInvite = async (email: string, role: MemberRole) => {
     if (!company || !fbUser) return;
-    const invite = await createTeamInvite(company, fbUser.uid, email, role);
+    const invite = await createTeamInvite(company.id, email, role);
     setInvites((prev) => [invite, ...prev]);
     showToast(`Invite sent to ${email}`);
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
     if (!company || !fbUser) return;
-    await revokeTeamInvite(company.id, fbUser.uid, inviteId);
+    await revokeTeamInvite(company.id, inviteId);
     setInvites((prev) =>
       prev.map((i) => (i.id === inviteId ? { ...i, status: 'revoked' } : i))
     );
@@ -856,23 +789,21 @@ function BillCheckApp() {
 
   const handleUpdateRole = async (memberUid: string, role: MemberRole) => {
     if (!company || !fbUser) return;
-    await updateCompanyMemberRole(company.id, fbUser.uid, memberUid, role);
+    await updateCompanyMemberRole(company.id, memberUid, role);
     setMembers((prev) => prev.map((m) => (m.uid === memberUid ? { ...m, role } : m)));
     showToast('Role updated');
   };
 
   const handleRemoveMember = async (memberUid: string) => {
     if (!company || !fbUser) return;
-    await removeCompanyMember(company.id, fbUser.uid, memberUid, members.length);
-    const nextCount = Math.max(1, members.length - 1);
+    await removeCompanyMember(company.id, memberUid);
     setMembers((prev) => prev.filter((m) => m.uid !== memberUid));
-    setCompany((prev) => (prev ? { ...prev, memberCount: nextCount } : prev));
     showToast('Member removed');
   };
 
   const handleSaveSettings = async (patch: Partial<Company>) => {
     if (!company || !fbUser) return;
-    const updated = await saveCompanySettings(company, fbUser.uid, patch);
+    const updated = await saveCompanySettings(company.id, patch);
     setCompany(updated);
     showToast('Settings saved');
   };

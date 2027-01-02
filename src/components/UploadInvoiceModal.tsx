@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Camera, FileText, Image as ImageIcon, X } from 'lucide-react';
+import { Camera, FileSpreadsheet, FileText, Image as ImageIcon, X } from 'lucide-react';
 import type { SourceType, ThemeMode } from '../types/invoice';
 
 interface UploadInvoiceModalProps {
@@ -14,9 +14,10 @@ export function UploadInvoiceModal({
   onClose,
   onUploadFile,
 }: UploadInvoiceModalProps) {
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const photoInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const officeInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -32,6 +33,14 @@ export function UploadInvoiceModal({
   const handleSelected = (files: FileList | null, sourceType: SourceType) => {
     const file = files?.[0];
     if (!file) return;
+    onUploadFile(file, sourceType);
+  };
+
+  const handleOfficeSelected = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    const sourceType: SourceType = lower.endsWith('.docx') ? 'document' : 'spreadsheet';
     onUploadFile(file, sourceType);
   };
 
@@ -66,13 +75,12 @@ export function UploadInvoiceModal({
         </div>
 
         <input
-          ref={cameraInputRef}
+          ref={pdfInputRef}
           type="file"
-          accept="image/*"
-          capture="environment"
+          accept="application/pdf,.pdf"
           className="hidden"
           onChange={(e) => {
-            handleSelected(e.target.files, 'camera');
+            handleSelected(e.target.files, 'pdf');
             e.target.value = '';
           }}
         />
@@ -87,30 +95,42 @@ export function UploadInvoiceModal({
           }}
         />
         <input
-          ref={pdfInputRef}
+          ref={officeInputRef}
           type="file"
-          accept="application/pdf"
+          accept=".xlsx,.csv,.docx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           className="hidden"
           onChange={(e) => {
-            handleSelected(e.target.files, 'pdf');
+            handleOfficeSelected(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => {
+            handleSelected(e.target.files, 'camera');
             e.target.value = '';
           }}
         />
 
+        {/* Exact order: 1. Upload PDF (main), 2. Choose a photo, 3. Excel or Word, 4. Take a photo */}
         <div className="flex flex-col gap-md">
           <button
             type="button"
-            onClick={() => cameraInputRef.current?.click()}
-            className="md:hidden w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
+            onClick={() => pdfInputRef.current?.click()}
+            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
           >
-            <Camera className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>Take a photo</span>
+            <FileText className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>Upload PDF</span>
           </button>
 
           <button
             type="button"
             onClick={() => photoInputRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame md:bg-primary md:text-on-primary font-label text-label-lg hover:opacity-90 btn-pop"
+            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame font-label text-label-lg hover:bg-surface-container"
           >
             <ImageIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>Choose a photo</span>
@@ -118,16 +138,25 @@ export function UploadInvoiceModal({
 
           <button
             type="button"
-            onClick={() => pdfInputRef.current?.click()}
+            onClick={() => officeInputRef.current?.click()}
             className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame font-label text-label-lg hover:bg-surface-container"
           >
-            <FileText className="w-5 h-5 shrink-0" aria-hidden="true" />
-            <span>Upload a PDF</span>
+            <FileSpreadsheet className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>Excel or Word</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            className="w-full inline-flex items-center justify-center gap-sm min-h-[52px] px-xl rounded-full bg-surface text-on-surface mode-frame font-label text-label-lg hover:bg-surface-container"
+          >
+            <Camera className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <span>Take a photo</span>
           </button>
         </div>
 
         <p className="font-body text-label-sm text-on-surface-variant">
-          Keep the whole bill flat and well lit. Photos and PDFs up to 10 MB (up to 5 pages) are supported.
+          Photos are compressed automatically. Files up to 3 MB (PDFs up to 5 pages, photos, .xlsx, .csv, or .docx) are supported.
         </p>
       </section>
     </div>

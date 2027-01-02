@@ -10,7 +10,7 @@ export type InvoiceStatusV2 =
   | 'sent_back';
 
 export type MemberRole = 'owner' | 'reviewer' | 'viewer';
-export type SourceType = 'camera' | 'photo' | 'pdf';
+export type SourceType = 'pdf' | 'photo' | 'camera' | 'spreadsheet' | 'document';
 
 export interface CompanySettingsV2 {
   roundingTolerancePaise: number;
@@ -166,8 +166,11 @@ export interface InvoiceV2 {
   id: string;
   companyId: string;
   uploadedBy: string;
+  lastEditedBy?: string;
+  editedByUids?: string[];
   sourceType: SourceType;
   storagePath: string;
+  previewSaved?: boolean;
   supplierId: string;
   supplierName: string;
   normalizedSupplier: string;
@@ -299,6 +302,46 @@ export function formatPaise(paise: number, symbol = '₹'): string {
     maximumFractionDigits: isWhole ? 0 : 2,
   });
   return `${symbol}${formatted}`;
+}
+
+const DISPLAY_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatDisplayDate(raw: string | undefined | null): string {
+  const clean = (raw || '').trim();
+  if (!clean) return '';
+  const iso = normalizeDateIso(clean);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return clean;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return clean;
+  return `${day} ${DISPLAY_MONTHS[monthIdx]} ${year}`;
+}
+
+export const TOTAL_WRONG_CODES = new Set<VerificationProblem['code']>([
+  'TOTAL_MATH_MISMATCH',
+  'SUBTOTAL_MISMATCH',
+  'LINE_ITEM_MATH_ERROR',
+  'GST_AMOUNT_MISMATCH',
+]);
+
+export function isInvoiceTotalWrong(problems: VerificationProblem[] | undefined | null): boolean {
+  if (!Array.isArray(problems) || problems.length === 0) return false;
+  return problems.some((p) => TOTAL_WRONG_CODES.has(p.code));
 }
 
 export function normalizeDateIso(raw: string): string {
@@ -945,13 +988,14 @@ export function evaluateInvoiceV2(params: {
     const dupMatch = dupMatches[0];
     const dup = dupMatch.invoice;
     const isSameBillNewNo = dupMatch.reason === 'same_bill_30_days';
+    const dupDateLabel = formatDisplayDate(dup.invoiceDate) || dup.invoiceDate;
     problems.push({
       code: 'DUPLICATE_INVOICE',
       severity: 'serious',
       title: isSameBillNewNo ? 'Billed twice?' : 'Possible duplicate invoice',
       detail: isSameBillNewNo
-        ? `Same supplier, items, and total (${formatPaise(dup.totalPaise, sym)}) as ${dup.invoiceNumber || dup.invoiceDate} dated ${dup.invoiceDate}`
-        : `Matches earlier invoice ${dup.invoiceNumber || dup.invoiceDate} (${formatPaise(dup.totalPaise, sym)})`,
+        ? `Same supplier, items, and total (${formatPaise(dup.totalPaise, sym)}) as ${dup.invoiceNumber || dupDateLabel} dated ${dupDateLabel}`
+        : `Matches earlier invoice ${dup.invoiceNumber || dupDateLabel} (${formatPaise(dup.totalPaise, sym)})`,
       extraPaise: Math.max(0, extracted.totalPaise),
     });
     checkedItems.push({
@@ -960,8 +1004,8 @@ export function evaluateInvoiceV2(params: {
       status: 'serious',
       statusText: 'Serious',
       detail: isSameBillNewNo
-        ? `Same items & total within 30 days as ${dup.invoiceNumber || dup.invoiceDate}`
-        : `Matches ${dup.invoiceNumber || dup.invoiceDate}`,
+        ? `Same items & total within 30 days as ${dup.invoiceNumber || dupDateLabel}`
+        : `Matches ${dup.invoiceNumber || dupDateLabel}`,
     });
   } else {
     checkedItems.push({
@@ -1449,11 +1493,43 @@ export function evaluateInvoiceV2(params: {
   let headline = 'All checked details look good';
   let headlineNote = 'no problems found in checked items';
   let shortSummary = 'Ready for approval';
-  const comparisonTitle = 'Invoice total breakdown';
-  const expectedLabel = 'Subtotal + tax';
-  const expectedValue = formatPaise(extracted.subtotalPaise + effectiveTaxPaise, sym);
-  const actualLabel = 'Invoice total';
-  const actualValue = formatPaise(extracted.totalPaise, sym);
+  let comparisonTitle = 'Invoice total breakdown';
+  let expectedLabel = 'Subtotal + tax';
+  let expectedValue = formatPaise(extracted.subtotalPaise + effectiveTaxPaise, sym);
+  let actualLabel = 'Invoice total';
+  let actualValue = formatPaise(extracted.totalPaise, sym);
+
+  const topPriceProblem = problems.find((p) => p.code === 'PRICE_OVERCHARGE');
+  if (topPriceProblem && (!isInvoiceTotalWrong(problems) || topProblem?.code === 'PRICE_OVERCHARGE')) {
+    const priceMatch = matchedOrder
+      ? extracted.lineItems
+          .map((li) => {
+            const m = findOrderItemMatch(li.description, matchedOrder.items, confirmedItemMatches);
+            if (!m) return null;
+            const gap = li.unitPricePaise - m.item.unitPricePaise;
+            const qty = new Decimal(li.qty || '0');
+            const lost = qty.gt(0) && gap > 0 ? qty.times(gap).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber() : 0;
+            return lost > 0
+              ? {
+                  desc: m.item.description,
+                  orderUnitPaise: m.item.unitPricePaise,
+                  billedUnitPaise: li.unitPricePaise,
+                  lost,
+                }
+              : null;
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+          .sort((a, b) => b.lost - a.lost)[0]
+      : null;
+
+    if (priceMatch) {
+      comparisonTitle = `Price check — ${priceMatch.desc}`;
+      expectedLabel = 'Order price';
+      expectedValue = formatPaise(priceMatch.orderUnitPaise, sym);
+      actualLabel = 'Billed price';
+      actualValue = formatPaise(priceMatch.billedUnitPaise, sym);
+    }
+  }
 
   if (topProblem) {
     headline = topProblem.title;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowRight, Calendar, CheckCircle2, Download, X } from 'lucide-react';
 import type { InvoiceRecord, MemberRole, SupplierV2 } from '../types/invoice';
-import { buildNeftPayoutCsv, formatPaise } from '../lib/verification';
+import { buildNeftPayoutCsv, formatDisplayDate, formatPaise } from '../lib/verification';
 
 interface PaymentsScreenProps {
   approvedInvoices: InvoiceRecord[];
@@ -300,7 +300,7 @@ export function PaymentsScreen({
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="text-status-ok font-bold">
-                              Paid {inv.paidAt}
+                              Paid {formatDisplayDate(inv.paidAt)}
                               {inv.paymentReference ? ` · Ref ${inv.paymentReference}` : ''}
                             </span>
                           </>
@@ -308,7 +308,9 @@ export function PaymentsScreen({
                           <>
                             <span aria-hidden="true">·</span>
                             <span className={isOverdue ? 'text-status-serious font-bold' : ''}>
-                              {isOverdue ? `Overdue ${inv.dueDate}` : `Due ${inv.dueDate}`}
+                              {isOverdue
+                                ? `Overdue ${formatDisplayDate(inv.dueDate)}`
+                                : `Due ${formatDisplayDate(inv.dueDate)}`}
                             </span>
                           </>
                         ) : (

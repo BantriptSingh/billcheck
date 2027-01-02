@@ -1,10 +1,17 @@
 import { fileTypeFromBuffer } from 'file-type';
 import { PDFDocument } from 'pdf-lib';
+import {
+  detectOfficeOpenXmlKind,
+  DocumentParseError,
+  parseCsvBuffer,
+  parseDocxBuffer,
+  parseXlsxBuffer,
+} from './documentParser.js';
 
-export const MAX_INVOICE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_INVOICE_FILE_BYTES = 3 * 1024 * 1024; // 3 MB
 export const MAX_PDF_PAGES = 5;
 
-export const ALLOWED_INVOICE_MIMES = new Set([
+const ALLOWED_BINARY_MIMES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
@@ -12,6 +19,19 @@ export const ALLOWED_INVOICE_MIMES = new Set([
   'image/heif',
   'application/pdf',
 ]);
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const CSV_MIME = 'text/csv';
+
+export interface ValidatedInvoiceFile {
+  kind: 'binary' | 'text';
+  mimeType: string;
+  sizeBytes: number;
+  pageCount: number;
+  extractedText?: string;
+  fileKindLabel?: string;
+}
 
 export class FileValidationError extends Error {
   statusCode: number;
@@ -23,71 +43,133 @@ export class FileValidationError extends Error {
   }
 }
 
-export interface ValidatedInvoiceFile {
-  mimeType: string;
-  extension: string;
-  sizeBytes: number;
-  pageCount: number;
-}
-
-export function assertValidCompanyStoragePath(companyId: string, storagePath: string): string {
-  const cleanCompany = String(companyId || '').trim();
-  const cleanPath = String(storagePath || '').trim().replace(/^\/+/, '');
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanCompany)) {
-    throw new FileValidationError(400, 'Invalid company ID.');
-  }
-  const expectedPrefix = `companies/${cleanCompany}/invoices/`;
-  if (
-    !cleanPath.startsWith(expectedPrefix) ||
-    cleanPath.includes('..') ||
-    cleanPath.includes('\\') ||
-    cleanPath.length > 512
-  ) {
-    throw new FileValidationError(403, 'File path must belong to this company.');
-  }
-  return cleanPath;
-}
-
-export async function validateInvoiceBuffer(buffer: Buffer): Promise<ValidatedInvoiceFile> {
+export async function validateInvoiceBuffer(
+  buffer: Buffer,
+  hints?: { fileName?: string; declaredMimeType?: string }
+): Promise<ValidatedInvoiceFile> {
   if (!buffer || buffer.length === 0) {
-    throw new FileValidationError(400, 'Uploaded file is empty.');
-  }
-  if (buffer.length > MAX_INVOICE_FILE_BYTES) {
-    throw new FileValidationError(413, 'File is larger than the 10 MB limit.');
+    throw new FileValidationError(400, 'The uploaded file is empty.');
   }
 
-  const detected = await fileTypeFromBuffer(buffer);
-  if (!detected || !ALLOWED_INVOICE_MIMES.has(detected.mime)) {
+  if (buffer.length > MAX_INVOICE_FILE_BYTES) {
     throw new FileValidationError(
-      400,
-      'Only JPG, PNG, WebP, HEIC images and PDF files are allowed.'
+      413,
+      'File is larger than the 3 MB limit after compression. Please use a smaller file or lower-resolution photo.'
     );
   }
 
-  let pageCount = 1;
-  if (detected.mime === 'application/pdf') {
-    let pdf: PDFDocument;
-    try {
-      pdf = await PDFDocument.load(buffer, { ignoreEncryption: true });
-    } catch {
-      throw new FileValidationError(400, 'This PDF file appears corrupted or unreadable.');
+  const detected = await fileTypeFromBuffer(buffer);
+  const declaredName = (hints?.fileName || '').trim().toLowerCase();
+  const declaredMime = (hints?.declaredMimeType || '').trim().toLowerCase();
+
+  // 1. Standard image or PDF detected via magic bytes
+  if (detected && ALLOWED_BINARY_MIMES.has(detected.mime)) {
+    let pageCount = 1;
+    if (detected.mime === 'application/pdf') {
+      try {
+        const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: false });
+        pageCount = pdfDoc.getPageCount();
+      } catch {
+        throw new FileValidationError(
+          400,
+          'This PDF could not be opened. It may be password-protected or damaged.'
+        );
+      }
+
+      if (pageCount < 1) {
+        throw new FileValidationError(400, 'This PDF has no pages.');
+      }
+      if (pageCount > MAX_PDF_PAGES) {
+        throw new FileValidationError(
+          400,
+          `PDF has ${pageCount} pages. Please upload an invoice with ${MAX_PDF_PAGES} pages or fewer.`
+        );
+      }
     }
-    pageCount = pdf.getPageCount();
-    if (pageCount < 1) {
-      throw new FileValidationError(400, 'This PDF contains no pages.');
+
+    return {
+      kind: 'binary',
+      mimeType: detected.mime,
+      sizeBytes: buffer.length,
+      pageCount,
+    };
+  }
+
+  // 2. Office Open XML (.xlsx or .docx) verified by ZIP container contents (never trust filename alone)
+  if (
+    detected &&
+    (detected.mime === 'application/zip' ||
+      detected.mime === XLSX_MIME ||
+      detected.mime === DOCX_MIME ||
+      detected.ext === 'xlsx' ||
+      detected.ext === 'docx')
+  ) {
+    const officeKind = await detectOfficeOpenXmlKind(buffer);
+    if (officeKind === 'xlsx') {
+      try {
+        const extractedText = await parseXlsxBuffer(buffer);
+        return {
+          kind: 'text',
+          mimeType: XLSX_MIME,
+          sizeBytes: buffer.length,
+          pageCount: 1,
+          extractedText,
+          fileKindLabel: 'Excel (.xlsx) spreadsheet',
+        };
+      } catch (err) {
+        if (err instanceof DocumentParseError) {
+          throw new FileValidationError(err.statusCode, err.message);
+        }
+        throw new FileValidationError(400, 'Could not read this Excel (.xlsx) file.');
+      }
     }
-    if (pageCount > MAX_PDF_PAGES) {
-      throw new FileValidationError(
-        400,
-        `This PDF has ${pageCount} pages. The maximum allowed is ${MAX_PDF_PAGES} pages.`
-      );
+    if (officeKind === 'docx') {
+      try {
+        const extractedText = await parseDocxBuffer(buffer);
+        return {
+          kind: 'text',
+          mimeType: DOCX_MIME,
+          sizeBytes: buffer.length,
+          pageCount: 1,
+          extractedText,
+          fileKindLabel: 'Word (.docx) document',
+        };
+      } catch (err) {
+        if (err instanceof DocumentParseError) {
+          throw new FileValidationError(err.statusCode, err.message);
+        }
+        throw new FileValidationError(400, 'Could not read this Word (.docx) document.');
+      }
     }
   }
 
-  return {
-    mimeType: detected.mime,
-    extension: detected.ext,
-    sizeBytes: buffer.length,
-    pageCount,
-  };
+  // 3. CSV plain text (only when no binary signature matched AND declared as CSV)
+  const looksLikeCsvHint =
+    declaredName.endsWith('.csv') ||
+    declaredMime === CSV_MIME ||
+    declaredMime === 'application/csv' ||
+    declaredMime === 'application/vnd.ms-excel';
+  if (!detected && looksLikeCsvHint) {
+    try {
+      const extractedText = parseCsvBuffer(buffer);
+      return {
+        kind: 'text',
+        mimeType: CSV_MIME,
+        sizeBytes: buffer.length,
+        pageCount: 1,
+        extractedText,
+        fileKindLabel: 'CSV (.csv) spreadsheet',
+      };
+    } catch (err) {
+      if (err instanceof DocumentParseError) {
+        throw new FileValidationError(err.statusCode, err.message);
+      }
+      throw new FileValidationError(400, 'Could not read this CSV file.');
+    }
+  }
+
+  throw new FileValidationError(
+    400,
+    'Unsupported file type. Please upload a PDF, photo (JPG/PNG/WebP/HEIC), Excel (.xlsx), CSV (.csv), or Word (.docx) file.'
+  );
 }

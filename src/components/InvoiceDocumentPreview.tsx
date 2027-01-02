@@ -1,22 +1,26 @@
 import { useEffect, useState } from 'react';
 import type { InvoiceRecord } from '../types/invoice';
-import { formatPaise } from '../lib/verification';
+import { formatDisplayDate, formatPaise } from '../lib/verification';
 import { loadInvoiceFileSnapshot } from '../lib/firestoreService';
 
 interface InvoiceDocumentPreviewProps {
   invoice: InvoiceRecord;
 }
 
-function RubberStampOverlay({ status }: { status: InvoiceRecord['status'] }) {
+/**
+ * Dedicated header stamp bar so APPROVED / SENT BACK NEVER overlaps
+ * invoice item names, quantities, or amounts.
+ */
+function RubberStampHeader({ status }: { status: InvoiceRecord['status'] }) {
   if (status !== 'approved' && status !== 'sent_back') return null;
   const isApproved = status === 'approved';
   return (
     <div
       aria-label={isApproved ? 'Stamped Approved' : 'Stamped Sent Back'}
-      className="pointer-events-none absolute inset-0 flex items-center justify-center p-md z-10"
+      className="flex justify-end pb-xs"
     >
       <div
-        className={`animate-rubber-stamp border-4 rounded-md px-lg py-sm font-headline text-[clamp(1.5rem,5vw,2.25rem)] tracking-[0.14em] uppercase select-none bg-[#FFFCF5]/90 ${
+        className={`animate-rubber-stamp border-2 rounded-md px-md py-1 font-headline text-label-lg tracking-[0.14em] uppercase select-none bg-[#FFFCF5] ${
           isApproved
             ? 'border-status-ok text-status-ok'
             : 'border-status-serious text-status-serious'
@@ -34,13 +38,16 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
   const [fileError, setFileError] = useState<string | null>(null);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
 
+  const isVisualImage =
+    invoice.sourceType === 'photo' || invoice.sourceType === 'camera';
+
   useEffect(() => {
     setImageFailed(false);
     setFileError(null);
 
     if (
       invoice.sessionPreviewUrl ||
-      invoice.sourceType === 'pdf' ||
+      !isVisualImage ||
       !invoice.storagePath ||
       !invoice.companyId ||
       !invoice.id
@@ -70,13 +77,12 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
     return () => {
       cancelled = true;
     };
-  }, [invoice.id, invoice.companyId, invoice.storagePath, invoice.sessionPreviewUrl, invoice.sourceType]);
+  }, [invoice.id, invoice.companyId, invoice.storagePath, invoice.sessionPreviewUrl, isVisualImage]);
 
   const previewUrl = snapshotUrl || invoice.sessionPreviewUrl;
-  const showSessionImage =
-    Boolean(previewUrl) &&
-    invoice.sourceType !== 'pdf' &&
-    !imageFailed;
+  const showSessionImage = Boolean(previewUrl) && isVisualImage && !imageFailed;
+  const noPreviewSaved =
+    invoice.previewSaved === false || (!invoice.storagePath && !invoice.sessionPreviewUrl);
 
   const handleOpenOriginal = async () => {
     setOpeningFile(true);
@@ -84,7 +90,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
     try {
       const snap = await loadInvoiceFileSnapshot(invoice.companyId, invoice.id);
       if (!snap?.dataUrl) {
-        setFileError('No saved file preview is available for this invoice.');
+        setFileError('No preview could be saved for this invoice.');
         return;
       }
       setSnapshotUrl(snap.dataUrl);
@@ -97,7 +103,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
         document.body.removeChild(a);
       }
     } catch {
-      setFileError('Could not open the saved file.');
+      setFileError('Could not open the saved file preview.');
     } finally {
       setOpeningFile(false);
     }
@@ -105,7 +111,12 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
 
   if (showSessionImage) {
     return (
-      <div className="relative w-full rounded-md border border-outline bg-[#FFFCF5] overflow-hidden">
+      <div className="w-full rounded-md border border-outline bg-[#FFFCF5] overflow-hidden flex flex-col">
+        {(invoice.status === 'approved' || invoice.status === 'sent_back') && (
+          <div className="px-md pt-sm pb-xs border-b border-[#EFE7D6] bg-[#FFFCF5]">
+            <RubberStampHeader status={invoice.status} />
+          </div>
+        )}
         <img
           src={previewUrl}
           alt={`${invoice.supplierName || 'Supplier'} invoice`}
@@ -113,17 +124,16 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
           onError={() => setImageFailed(true)}
           className="w-full object-contain max-h-[680px] block"
         />
-        <RubberStampOverlay status={invoice.status} />
       </div>
     );
   }
 
   return (
     <div
-      className="relative w-full rounded-md border border-outline bg-[#FFFCF5] text-[#222938] p-md sm:p-lg flex flex-col gap-md overflow-hidden"
+      className="w-full rounded-md border border-outline bg-[#FFFCF5] text-[#222938] p-md sm:p-lg flex flex-col gap-md overflow-hidden"
       aria-label={`${invoice.supplierName || 'Supplier'} invoice paper`}
     >
-      <RubberStampOverlay status={invoice.status} />
+      <RubberStampHeader status={invoice.status} />
 
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-sm border-b-2 border-[#222938] pb-md">
         <div className="flex flex-col gap-xs min-w-0">
@@ -136,7 +146,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
         </div>
         <div className="sm:text-right text-label-sm text-[#4B5568] tabular-nums shrink-0">
           {invoice.invoiceNumber && <div>#{invoice.invoiceNumber}</div>}
-          {invoice.invoiceDate && <div>{invoice.invoiceDate}</div>}
+          {invoice.invoiceDate && <div>{formatDisplayDate(invoice.invoiceDate)}</div>}
           {invoice.poNumber && (
             <div className="font-bold text-[#222938]">Ref: {invoice.poNumber}</div>
           )}
@@ -237,7 +247,7 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
         </div>
       )}
 
-      {invoice.storagePath && (
+      {invoice.storagePath ? (
         <div className="flex flex-col gap-xs pt-xs">
           <button
             type="button"
@@ -246,16 +256,20 @@ export function InvoiceDocumentPreview({ invoice }: InvoiceDocumentPreviewProps)
             className="min-h-[44px] text-label-sm font-label text-[#26324A] underline underline-offset-4 self-start disabled:opacity-60"
           >
             {openingFile
-              ? 'Loading file...'
+              ? 'Loading preview...'
               : invoice.sourceType === 'pdf'
-                ? 'Download original PDF'
-                : 'Load original invoice photo'}
+                ? 'Download saved PDF preview'
+                : 'Load saved invoice photo'}
           </button>
           {fileError && (
             <p className="text-label-sm text-status-serious">{fileError}</p>
           )}
         </div>
-      )}
+      ) : noPreviewSaved ? (
+        <p className="pt-xs border-t border-[#EFE7D6] font-body text-label-sm text-[#4B5568]">
+          No file preview could be saved for this invoice. The read details are shown above.
+        </p>
+      ) : null}
     </div>
   );
 }

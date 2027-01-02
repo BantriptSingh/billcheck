@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import Decimal from 'decimal.js';
 import { PackageCheck, Plus, X } from 'lucide-react';
 import type { MemberRole, OrderDeliveryV2, OrderV2 } from '../types/invoice';
-import { formatPaise } from '../lib/verification';
+import { formatDisplayDate, formatPaise } from '../lib/verification';
 
 interface OrdersPanelProps {
   orders: OrderV2[];
@@ -170,7 +170,7 @@ export function OrdersPanel({
                       {orderDeliveries.length}{' '}
                       {orderDeliveries.length === 1 ? 'delivery' : 'deliveries'}
                       {orderDeliveries.length > 0 && orderDeliveries[0].receivedDate
-                        ? ` · Last received ${orderDeliveries[0].receivedDate}`
+                        ? ` · Last received ${formatDisplayDate(orderDeliveries[0].receivedDate)}`
                         : ''}
                     </p>
                   </div>

@@ -10,6 +10,7 @@ import type {
 import {
   computeSupplierTrustScore,
   findSimilarSuppliers,
+  formatDisplayDate,
   formatPaise,
   type SimilarSupplierPair,
 } from '../lib/verification';
@@ -504,7 +505,7 @@ export function SuppliersScreen({
                       className="w-full text-left py-sm flex items-center justify-between gap-md hover:opacity-80"
                     >
                       <span className="font-body text-body-md text-on-surface truncate">
-                        {inv.invoiceNumber || inv.invoiceDate || 'Invoice'}
+                        {inv.invoiceNumber || formatDisplayDate(inv.invoiceDate) || 'Invoice'}
                       </span>
                       <span className="font-label text-label-md text-on-surface tabular-nums shrink-0">
                         {formatPaise(inv.totalPaise, inv.currencySymbol)}

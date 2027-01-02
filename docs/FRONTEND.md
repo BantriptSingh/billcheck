@@ -15,7 +15,7 @@ Follow this specification on every screen. Before building or changing any scree
 - **Visual hierarchy**: The main message is the largest thing on screen. Empty space makes the main button stand out — not extra size or decorative colour.
 - **Ruled lines over nested cards**: Use typography size, spacing, and hairline/ruled dividers before boxes. Never put cards inside cards.
 - **No clutter**: No gradients, glass effects, stock pictures, emojis, rows of identical icon cards, pulsing status dots, or filler text.
-- **Signature moment**: The invoice is real paper. On a decision (`approved` or `sent_back`), a bold rubber stamp lands directly on the invoice paper — `"APPROVED"` or `"SENT BACK"` — in under 250ms. Nothing else competes with it.
+- **Signature moment**: The invoice is real paper. On a decision (`approved` or `sent_back`), a bold rubber stamp lands in a dedicated stamp header on the invoice paper — `"APPROVED"` or `"SENT BACK"` — in under 250ms, never covering item names or amounts. Nothing else competes with it.
 
 ## Phone First
 - Design at **360px**, then **390px**, then **1280px**. Desktop is a proper multi-column layout, never a stretched phone.
@@ -25,7 +25,8 @@ Follow this specification on every screen. Before building or changing any scree
 - **Buttons**: At most 2 main buttons. Fully rounded (`rounded-full`), `52px` tall (`min-h-[52px]`), always with clear words. All touch areas at least `44px × 44px`.
 - **Inputs**: `16px` text minimum (`text-[16px]`) to avoid iOS auto-zoom, with the right keyboard (`inputMode`, `type`). Ask for as little typing as possible.
 - **Details**: Open as bottom sheets on phones and side panels on desktop. The browser Back button always closes sheets/details and returns cleanly.
-- **Money**: Tabular numerals (`tabular-nums`), never wraps badly or overflows — even at `₹99,99,99,999`.
+- **Money & dates**: Tabular numerals (`tabular-nums`), never wraps badly or overflows — even at `₹99,99,99,999`. Show the invoice total in red only when the total itself is wrong (for a price mismatch, compare `Order price` vs `Billed price`). Display dates like `28 Dec 2026`.
+- **Add invoice order**: `Upload PDF` (main button), `Choose a photo`, `Excel or Word` (`.xlsx`, `.csv`, `.docx`), `Take a photo`. Limit files to 3 MB after photo compression.
 - **Tables**: Collapse to simple ruled rows on phones.
 
 ## Feel

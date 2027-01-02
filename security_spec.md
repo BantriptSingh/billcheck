@@ -1,29 +1,26 @@
-# BillCheck Security Specification (Phase 0 TDD)
+# BillCheck Security Specification
 
-## 1. Data Invariants
-1. Every invoice, purchase order, supplier, and member belongs to exactly one `companyId` under `/companies/{companyId}/...`.
-2. A user can only read/list company records if they are a current member in `/companies/{companyId}/members/{request.auth.uid}` with `email_verified == true`.
-3. A user's `/users/{userId}` document contains PII (`email`) and is strictly private to `request.auth.uid == userId`.
-4. Users cannot self-assign `owner` role inside an existing company they do not own.
-5. `ownerUid`, `createdAt`, `uploadedBy`, and `companyId` are immutable after document creation.
-6. Timestamps (`createdAt`, `updatedAt`, `joinedAt`) must equal `request.time`.
-7. Team invites in `/invites/{inviteId}` are only readable by the company's members or the exact verified recipient email (`request.auth.token.email == resource.data.email && request.auth.token.email_verified == true`).
-8. Bank change confirmation and company settings updates require `owner` role.
-9. Viewers can read company data but cannot create/update invoices, orders, suppliers, or invites.
-10. Unbounded arrays are prohibited; `checkedItems <= 12`, `notCheckedItems <= 10`, `lineItems <= 50`.
-11. Document IDs must match `^[a-zA-Z0-9_\\-]+$` and stay `<= 128` characters.
-12. All writes reject unknown/shadow fields via `keys().hasOnly(...)` on create and `affectedKeys().hasOnly(...)` on update.
+## 1. Data & Server-Authoritative Invariants
+1. Every invoice, purchase order, delivery, supplier, audit log, and member belongs to exactly one `companyId` under `/companies/{companyId}/...` in the default Firestore database on `billcheck-64bf9`.
+2. **Browser reads**: A signed-in, email-verified user can read/list company records only if they have a current membership document at `/companies/{companyId}/members/{request.auth.uid}`. Internal server collections (`uniqueOrders`, `uniqueApprovals`, `uploadLocks`, `aiUsage`, `idempotency`) deny all client reads and writes.
+3. **Browser writes**: `firestore.rules` denies **all** direct browser writes across the entire database, except a signed-in user updating their own `theme` (`'clear' | 'genz'`) and `updatedAt` on `/users/{request.auth.uid}`.
+4. **Server writes**: Every business mutation goes through `/server/app.ts` using `firebase-admin`, verifying Firebase ID token (`email_verified`), company membership, role, input validation, and writing the mutation plus an immutable `auditLogs` entry in one Firestore transaction.
+5. **No self-approval / editor-approval**: Neither the uploader nor anyone who edited an invoice (`lastEditedBy` / `editedByUids`) can approve it, unless they are an `owner` and the **only real member** (verified by counting live member docs in the transaction) and provide a `decisionReason` (min 5 chars).
+6. **Second-person bank confirmation**: Unconfirmed bank account changes block approval until confirmed by a second team member (or an owner if `requireOwnerForBankChange` is enabled; solo owner allowed only when real member count is 1).
+7. **Secrets & hashing**: `FIREBASE_SERVICE_ACCOUNT_JSON` and `BANK_HMAC_SECRET` are strictly required with no fallback secret. `/api/bank/hmac` is removed; bank accounts are hashed strictly inside server actions.
+8. **Team invites**: Readable only by the company's members or the exact verified recipient email (`request.auth.token.email == resource.data.email && request.auth.token.email_verified == true`). All invite creates, accepts, and revokes go through the server.
+9. **User PII**: `/users/{userId}` is strictly private to `request.auth.uid == userId`.
 
-## 2. Dirty Dozen Attack Payloads (All Must Fail with PERMISSION_DENIED)
+## 2. Emulator Rules Tests (All Must Fail with PERMISSION_DENIED)
 1. Unauthenticated read of `/companies/comp1/invoices/inv1`.
-2. Authenticated user from Company A reading `/companies/compB/invoices/invB`.
-3. Authenticated user with `email_verified: false` creating a company or invoice.
-4. Shadow field injection: creating an invoice with extra field `{ isAdmin: true }`.
-5. Identity spoofing: creating an invoice with `uploadedBy: "other-uid"`.
-6. Timestamp spoofing: creating a company with client `createdAt` instead of server `request.time`.
-7. Role escalation: reviewer updating their own member doc to `{ role: "owner" }`.
-8. Non-member reading `/users/other-uid` PII (`email`).
-9. Poisoned document ID: creating `/companies/a$$$invalid!!!...` (>128 chars or invalid chars).
-10. Viewer approving or sending back an invoice.
-11. Non-owner changing company `requireOwnerForBankChange` settings or confirming a bank account change.
-12. Blanket list query on `/invites` without filtering to `email == request.auth.token.email`.
+2. Member of Company A reading `/companies/compB/invoices/invB` (or any Company B subcollection).
+3. Member directly approving an invoice (`status: "approved"`).
+4. Member directly clearing or editing `problems` on an invoice.
+5. Member directly changing `bankAccountLast4` / `bankAccountHmac` on a supplier or invoice.
+6. Member directly creating or modifying an order.
+7. Member directly creating, updating, or deleting an audit log.
+8. Member escalating their own role (`role: "owner"`) or modifying company settings directly.
+9. Non-member reading `/users/other-uid` PII.
+10. User updating fields other than `theme` (e.g., `role`, `companyId`) on `/users/{uid}`.
+11. Reading internal server lock/quota collections (`uniqueApprovals`, `aiUsage`, `uploadLocks`).
+12. Allowed positive case: signed-in user updating only `theme` (`'clear' | 'genz'`) on their own `/users/{uid}` document.

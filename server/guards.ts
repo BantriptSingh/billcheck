@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type { MemberRole } from '../shared/verification.js';
 
 export const CHECKING_STUCK_MS = 3 * 60 * 1000; // 3 minutes
 
@@ -35,6 +36,92 @@ export function assertSendBackAllowed(inv: InvoiceStateSnapshot): void {
   }
 }
 
+export function assertApprovalAuthorAllowed(params: {
+  actorUid: string;
+  actorRole: MemberRole;
+  realMemberCount: number;
+  uploadedBy: string;
+  lastEditedBy?: string;
+  editedByUids?: string[];
+  reason: string;
+}): { isSoloOwnerSelfApproval: boolean } {
+  const { actorUid, actorRole, realMemberCount, uploadedBy, lastEditedBy, editedByUids, reason } = params;
+  const isUploader = uploadedBy === actorUid;
+  const isEditor =
+    Boolean(lastEditedBy && lastEditedBy === actorUid) ||
+    Boolean(Array.isArray(editedByUids) && editedByUids.includes(actorUid));
+
+  if (!isUploader && !isEditor) {
+    return { isSoloOwnerSelfApproval: false };
+  }
+
+  const isSoloOwner = actorRole === 'owner' && realMemberCount === 1;
+  if (!isSoloOwner) {
+    if (isEditor && !isUploader) {
+      throw new HttpGuardError(
+        403,
+        'You edited this invoice, so a second team member must approve it.'
+      );
+    }
+    throw new HttpGuardError(
+      403,
+      'You uploaded this invoice, so a second team member must approve it.'
+    );
+  }
+
+  if (reason.trim().length < 5) {
+    throw new HttpGuardError(
+      400,
+      'Please enter a short reason (at least 5 characters) for solo-owner approval.'
+    );
+  }
+
+  return { isSoloOwnerSelfApproval: true };
+}
+
+export function assertBankConfirmAuthorAllowed(params: {
+  actorUid: string;
+  actorRole: MemberRole;
+  requireOwnerForBankChange: boolean;
+  realMemberCount: number;
+  uploadedBy: string;
+  lastEditedBy?: string;
+  editedByUids?: string[];
+}): { isSoloOwnerSelfConfirm: boolean } {
+  const {
+    actorUid,
+    actorRole,
+    requireOwnerForBankChange,
+    realMemberCount,
+    uploadedBy,
+    lastEditedBy,
+    editedByUids,
+  } = params;
+
+  if (requireOwnerForBankChange && actorRole !== 'owner') {
+    throw new HttpGuardError(403, 'A company owner must confirm this bank account change.');
+  }
+
+  const isUploader = uploadedBy === actorUid;
+  const isEditor =
+    Boolean(lastEditedBy && lastEditedBy === actorUid) ||
+    Boolean(Array.isArray(editedByUids) && editedByUids.includes(actorUid));
+
+  if (!isUploader && !isEditor) {
+    return { isSoloOwnerSelfConfirm: false };
+  }
+
+  const isSoloOwner = actorRole === 'owner' && realMemberCount === 1;
+  if (!isSoloOwner) {
+    throw new HttpGuardError(
+      403,
+      'A second team member must confirm this bank account before it can be saved.'
+    );
+  }
+
+  return { isSoloOwnerSelfConfirm: true };
+}
+
 export function isInvoiceCheckingStuck(inv: InvoiceStateSnapshot, nowMs = Date.now()): boolean {
   if (inv.status !== 'checking') return false;
   const stamp = inv.updatedAt || inv.createdAt || '';
@@ -50,17 +137,17 @@ export function normalizeRequestKey(raw: unknown): string {
 }
 
 export function buildUploadCheckLockKey(
-  storagePath: string,
+  fileFingerprint: string,
   requestKey?: string
-): { storageLockKey: string; requestLockKey: string } {
-  const cleanPath = String(storagePath || '').trim();
-  const storageHash = crypto.createHash('sha256').update(cleanPath).digest('hex').slice(0, 32);
+): { fileLockKey: string; requestLockKey: string } {
+  const cleanFp = String(fileFingerprint || '').trim();
+  const fileHash = crypto.createHash('sha256').update(cleanFp).digest('hex').slice(0, 32);
   const cleanReq = normalizeRequestKey(requestKey);
   const requestHash = cleanReq
     ? crypto.createHash('sha256').update(cleanReq).digest('hex').slice(0, 32)
     : '';
   return {
-    storageLockKey: `up_${storageHash}`,
+    fileLockKey: `up_${fileHash}`,
     requestLockKey: requestHash ? `chk_${requestHash}` : '',
   };
 }
@@ -91,29 +178,29 @@ export function createInMemoryIdempotencyStore() {
 
 /**
  * In-memory upload-check coordinator mirroring the Firestore transaction lock on BOTH
- * storagePath and requestKey so double taps and repeated uploads only run once.
+ * file fingerprint and requestKey so double taps and repeated uploads only run once.
  */
 export function createUploadCheckCoordinator() {
-  const byStorage = new Map<string, Promise<unknown>>();
+  const byFile = new Map<string, Promise<unknown>>();
   const byRequest = new Map<string, Promise<unknown>>();
   return {
-    async acquireAndRun<T>(storagePath: string, requestKey: string, fn: () => Promise<T>): Promise<T> {
-      const { storageLockKey, requestLockKey } = buildUploadCheckLockKey(storagePath, requestKey);
-      if (byStorage.has(storageLockKey)) {
-        return (await byStorage.get(storageLockKey)) as T;
+    async acquireAndRun<T>(fileFingerprint: string, requestKey: string, fn: () => Promise<T>): Promise<T> {
+      const { fileLockKey, requestLockKey } = buildUploadCheckLockKey(fileFingerprint, requestKey);
+      if (byFile.has(fileLockKey)) {
+        return (await byFile.get(fileLockKey)) as T;
       }
       if (requestLockKey && byRequest.has(requestLockKey)) {
         return (await byRequest.get(requestLockKey)) as T;
       }
       const p = fn();
-      byStorage.set(storageLockKey, p);
+      byFile.set(fileLockKey, p);
       if (requestLockKey) {
         byRequest.set(requestLockKey, p);
       }
       try {
         return await p;
       } catch (err) {
-        byStorage.delete(storageLockKey);
+        byFile.delete(fileLockKey);
         if (requestLockKey) byRequest.delete(requestLockKey);
         throw err;
       }

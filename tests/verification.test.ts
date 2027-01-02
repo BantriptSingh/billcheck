@@ -7,7 +7,9 @@ import {
   evaluateInvoiceV2,
   findDuplicateInvoices,
   findSimilarSuppliers,
+  formatDisplayDate,
   getFinancialYear,
+  isInvoiceTotalWrong,
   matchSupplier,
   normalizeInvoiceNumber,
   normalizeItemName,
@@ -721,4 +723,53 @@ assert.equal(matchSupplier('M/s Apex Hardware Pvt. Ltd.', '', suppliers)?.id, 's
   assert.ok(lines[2].includes(',RTGS,'), '₹2L and above must be RTGS');
 }
 
-console.log('ALL V3 VERIFICATION TESTS PASSED (27/27)');
+// TEST 28: Dates format cleanly as "28 Dec 2026"
+{
+  assert.equal(formatDisplayDate('2026-12-28'), '28 Dec 2026');
+  assert.equal(formatDisplayDate('2026-04-05'), '5 Apr 2026');
+  assert.equal(formatDisplayDate('2026-12-28T10:15:00.000Z'), '28 Dec 2026');
+  assert.equal(formatDisplayDate(''), '');
+}
+
+// TEST 29: Invoice total is red ONLY when the total itself is wrong (not on price-only problems)
+{
+  const order = makeOrder({
+    items: [{ itemId: 'i1', description: 'Steel Bolt', orderedQty: '10', unitPricePaise: 10000, gstRate: 18, billedQty: '0' }],
+  });
+  const invPriceHigh = makeBaseInvoice({
+    lineItems: [{ description: 'Steel Bolt', qty: '10', unitPricePaise: 12000, amountPaise: 120000, gstRate: 18 }],
+    subtotalPaise: 120000,
+    cgstPaise: 10800,
+    sgstPaise: 10800,
+    taxPaise: 21600,
+    totalPaise: 141600, // math is right, only unit price is higher than PO
+  });
+  const resPriceHigh = evaluateInvoiceV2({
+    extracted: invPriceHigh,
+    bankAccountHmac: 'hmac-orig-9012',
+    existingInvoices: [],
+    suppliers,
+    orders: [order],
+    deliveries: [makeDelivery({ items: [{ itemId: 'i1', deliveredQty: '10' }] })],
+    settings: DEFAULT_COMPANY_SETTINGS,
+  });
+  assert.equal(isInvoiceTotalWrong(resPriceHigh.problems), false, 'Total must NOT be flagged red for unit price overcharge alone');
+  assert.equal(resPriceHigh.expectedLabel, 'Order price');
+  assert.equal(resPriceHigh.actualLabel, 'Billed price');
+
+  const invBadTotal = makeBaseInvoice({
+    totalPaise: 150000, // subtotal 1000 + tax 180 != 1500
+  });
+  const resBadTotal = evaluateInvoiceV2({
+    extracted: invBadTotal,
+    bankAccountHmac: 'hmac-orig-9012',
+    existingInvoices: [],
+    suppliers,
+    orders: [order],
+    deliveries: [makeDelivery({ items: [{ itemId: 'i1', deliveredQty: '10' }] })],
+    settings: DEFAULT_COMPANY_SETTINGS,
+  });
+  assert.equal(isInvoiceTotalWrong(resBadTotal.problems), true, 'Total MUST be flagged red when invoice total math is wrong');
+}
+
+console.log('ALL V3 VERIFICATION TESTS PASSED (29/29)');

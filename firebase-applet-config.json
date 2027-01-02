@@ -1,12 +1,10 @@
 {
-  "projectId": "plated-era-h3zd3",
-  "appId": "1:567528086417:web:90e6bb0088018380d99830",
-  "apiKey": "AIzaSyA3ZSe8Hnjq5PH-5Bpd8bbYO1k3fzs0zqE",
-  "authDomain": "plated-era-h3zd3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-33d88f49-e61d-49a1-8142-3cbb06bd23d2",
-  "storageBucket": "plated-era-h3zd3.firebasestorage.app",
-  "messagingSenderId": "567528086417",
-  "measurementId": "",
-  "oAuthClientId": "567528086417-du0fbi8ramh52dmnot1o35ehhbf2am93.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "projectId": "billcheck-64bf9",
+  "appId": "1:267635822637:web:dc7308e520dddda5fde8a4",
+  "apiKey": "AIzaSyDRZmVhj_lbn3eK1tPh1Zg_rFpazcUiyVo",
+  "authDomain": "billcheck-64bf9.firebaseapp.com",
+  "storageBucket": "billcheck-64bf9.firebasestorage.app",
+  "messagingSenderId": "267635822637",
+  "measurementId": "G-YYNZEWL77E",
+  "firestoreDatabaseId": "(default)"
 }

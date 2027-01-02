@@ -4,12 +4,20 @@ import fs from 'fs';
 import express from 'express';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './server/app.js';
+import { getMissingServerSecrets } from './server/firebaseAdmin.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
+  const missingSecrets = getMissingServerSecrets();
+  if (missingSecrets.length > 0) {
+    console.warn(
+      `BillCheck startup warning: missing required server secret(s): ${missingSecrets.join(', ')}. Protected API routes will refuse requests until these are configured.`
+    );
+  }
+
   const app = createApiApp();
 
   if (process.env.NODE_ENV !== 'production') {

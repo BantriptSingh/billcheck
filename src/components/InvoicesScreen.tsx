@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, Plus, ReceiptText, Search, X } from 'lucide-react';
 import type { InvoiceRecord, MemberRole, Severity, ThemeMode } from '../types/invoice';
-import { formatPaise } from '../lib/verification';
+import { formatDisplayDate, formatPaise } from '../lib/verification';
 import { StatusBadge } from './StatusBadge';
 
 interface InvoicesScreenProps {
@@ -159,9 +159,13 @@ export function InvoicesScreen({
     if (inv.invoiceNumber) parts.push(inv.invoiceNumber);
     if (inv.poNumber) parts.push(`PO ${inv.poNumber}`);
     if (inv.paidAt) {
-      parts.push(`Paid ${inv.paidAt}`);
+      parts.push(`Paid ${formatDisplayDate(inv.paidAt)}`);
     } else if (inv.dueDate) {
-      parts.push(inv.dueDate < todayIso ? `Overdue ${inv.dueDate}` : `Due ${inv.dueDate}`);
+      parts.push(
+        inv.dueDate < todayIso
+          ? `Overdue ${formatDisplayDate(inv.dueDate)}`
+          : `Due ${formatDisplayDate(inv.dueDate)}`
+      );
     }
     return parts.join(' · ');
   };
@@ -442,8 +446,8 @@ function CollapsibleHistory({
                   {inv.supplierName || 'Missing supplier name'}
                 </span>
                 <span className="text-label-sm text-on-surface-variant">
-                  {inv.invoiceNumber || inv.invoiceDate || statusText} ·{' '}
-                  {inv.paidAt ? `Paid ${inv.paidAt}` : statusText}
+                  {inv.invoiceNumber || formatDisplayDate(inv.invoiceDate) || statusText} ·{' '}
+                  {inv.paidAt ? `Paid ${formatDisplayDate(inv.paidAt)}` : statusText}
                 </span>
               </div>
               <span className="font-headline text-title-md text-on-surface tabular-nums max-w-full break-words shrink-0">

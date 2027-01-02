@@ -18,7 +18,7 @@ import type {
   SupplierV2,
   ThemeMode,
 } from '../types/invoice';
-import { formatPaise } from '../lib/verification';
+import { formatDisplayDate, formatPaise, isInvoiceTotalWrong } from '../lib/verification';
 import { StatusBadge } from './StatusBadge';
 import { InvoiceDocumentPreview } from './InvoiceDocumentPreview';
 import { EditInvoiceSheet, type EditedInvoicePayload } from './EditInvoiceSheet';
@@ -96,11 +96,17 @@ export function InvoiceResultScreen({
   const canWrite = userRole === 'owner' || userRole === 'reviewer';
   const isOwner = userRole === 'owner';
   const isUploader = invoice.uploadedBy === currentUserUid;
+  const isEditor =
+    invoice.lastEditedBy === currentUserUid ||
+    Boolean(invoice.editedByUids?.includes(currentUserUid));
+  const isAuthor = isUploader || isEditor;
   const isDecided = invoice.status === 'approved' || invoice.status === 'sent_back';
   const isChecking = invoice.status === 'checking';
 
   const problems = invoice.problems || [];
   const hasProblems = problems.length > 0;
+  const totalIsWrong = isInvoiceTotalWrong(problems);
+  const hasPriceProblem = problems.some((p) => p.code === 'PRICE_OVERCHARGE');
   const hasBankProblem = problems.some(
     (p) => p.code === 'BANK_ACCOUNT_CHANGED' || p.code === 'BANK_ACCOUNT_UNCONFIRMED'
   );
@@ -120,11 +126,11 @@ export function InvoiceResultScreen({
     canWrite &&
     hasBankProblem &&
     !invoice.bankChangeConfirmed &&
-    (!isUploader || isSoloOwner) &&
+    (!isAuthor || isSoloOwner) &&
     (!requireOwnerForBankChange || isOwner);
 
-  const isSoloSelfApprove = isUploader && isSoloOwner;
-  const cannotSelfApprove = isUploader && !isSoloOwner;
+  const isSoloSelfApprove = isAuthor && isSoloOwner;
+  const cannotSelfApprove = isAuthor && !isSoloOwner;
   const needsApproveReason = hasProblems || isSoloSelfApprove;
 
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -137,12 +143,11 @@ export function InvoiceResultScreen({
         ? 'bg-status-check-bg border-status-check text-status-check'
         : 'bg-status-ok-bg border-status-ok text-status-ok';
 
+  const isPriceComparison = invoice.actualLabel === 'Billed price';
   const actualValueStyle =
-    severity === 'serious'
+    (isPriceComparison && hasPriceProblem) || (!isPriceComparison && totalIsWrong)
       ? 'text-status-serious'
-      : severity === 'check'
-        ? 'text-status-check'
-        : 'text-status-ok';
+      : 'text-on-background';
 
   const handleBankConfirm = async () => {
     const clean = bankNote.trim();
@@ -261,7 +266,11 @@ export function InvoiceResultScreen({
             </div>
 
             <div className="flex flex-wrap items-baseline justify-between gap-sm pt-sm">
-              <p className="font-display text-[clamp(1.625rem,5vw,2.5rem)] leading-tight text-on-background tabular-nums break-words">
+              <p
+                className={`font-display text-[clamp(1.625rem,5vw,2.5rem)] leading-tight tabular-nums break-words ${
+                  totalIsWrong ? 'text-status-serious' : 'text-on-background'
+                }`}
+              >
                 {formatPaise(invoice.totalPaise, invoice.currencySymbol)}
               </p>
               <div className="flex flex-wrap items-center gap-md">
@@ -289,15 +298,18 @@ export function InvoiceResultScreen({
             {/* Key date & payment metadata */}
             <div className="flex flex-wrap items-center gap-x-sm gap-y-xs font-body text-label-sm text-on-surface-variant tabular-nums">
               {invoice.invoiceNumber && <span>Bill {invoice.invoiceNumber}</span>}
-              {invoice.invoiceDate && <span>· Dated {invoice.invoiceDate}</span>}
+              {invoice.invoiceDate && <span>· Dated {formatDisplayDate(invoice.invoiceDate)}</span>}
               {invoice.dueDate && (
                 <span className={isOverdue ? 'text-status-serious font-bold' : ''}>
-                  · {isOverdue ? `Overdue since ${invoice.dueDate}` : `Due ${invoice.dueDate}`}
+                  ·{' '}
+                  {isOverdue
+                    ? `Overdue since ${formatDisplayDate(invoice.dueDate)}`
+                    : `Due ${formatDisplayDate(invoice.dueDate)}`}
                 </span>
               )}
               {invoice.paidAt && (
                 <span className="text-status-ok font-bold">
-                  · Paid {invoice.paidAt}
+                  · Paid {formatDisplayDate(invoice.paidAt)}
                   {invoice.paymentReference ? ` (Ref ${invoice.paymentReference})` : ''}
                 </span>
               )}
@@ -491,7 +503,7 @@ export function InvoiceResultScreen({
                 )
               ) : (
                 <p className="font-body text-label-sm text-status-serious">
-                  {isUploader
+                  {isAuthor
                     ? 'A second team member must confirm this bank account before it can be saved.'
                     : 'A company owner must confirm this bank account change before approval.'}
                 </p>
@@ -683,7 +695,9 @@ export function InvoiceResultScreen({
 
               {cannotSelfApprove && (
                 <p className="w-full font-body text-label-sm text-on-surface-variant">
-                  You uploaded this invoice, so a second team member must approve it.
+                  {isEditor && !isUploader
+                    ? 'You edited this invoice, so a second team member must approve it.'
+                    : 'You uploaded this invoice, so a second team member must approve it.'}
                 </p>
               )}
 
