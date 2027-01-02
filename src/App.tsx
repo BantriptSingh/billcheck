@@ -339,9 +339,16 @@ function BillCheckApp() {
       setMembers(ws.members);
       setInvites(ws.invites);
       setPendingUserInvites([]);
-    } catch {
+    } catch (err) {
       if (!silent) {
-        setWorkspaceError('Could not load your company workspace. Please refresh and try again.');
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/permission-denied|insufficient permissions/i.test(msg)) {
+          setWorkspaceError(
+            'Firestore blocked reading your workspace. Deploy firestore.rules to billcheck-64bf9 and refresh.'
+          );
+        } else {
+          setWorkspaceError('Could not load your company workspace. Please refresh and try again.');
+        }
       }
     } finally {
       if (!silent) {
@@ -387,13 +394,28 @@ function BillCheckApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Your browser blocked the sign-in popup. Please allow popups and try again.');
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Sign-in is not authorized for "${host}". Add this domain in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google sign-in is not enabled yet. Turn on Google under Firebase Console -> Authentication -> Sign-in method.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error during Google sign-in. Check your connection and try again.');
       } else {
-        setAuthError('Google sign-in failed. Please try again.');
+        setAuthError(
+          code
+            ? `Google sign-in failed (${code}). Please try again.`
+            : 'Google sign-in failed. Please try again.'
+        );
       }
     } finally {
       setSigningIn(false);

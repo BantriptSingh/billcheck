@@ -1,11 +1,11 @@
 import { auth } from './firebase';
 
-export async function getFreshIdToken(): Promise<string> {
+export async function getFreshIdToken(forceRefresh = false): Promise<string> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Please sign in with Google first.');
   }
-  return user.getIdToken();
+  return user.getIdToken(forceRefresh);
 }
 
 export class ApiHttpError extends Error {
@@ -25,22 +25,33 @@ export async function apiRequest<T = Record<string, unknown>>(
     idempotencyKey?: string;
   } = {}
 ): Promise<T> {
-  const token = await getFreshIdToken();
   const method = options.method || 'GET';
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
-  if (options.idempotencyKey) {
-    headers['Idempotency-Key'] = options.idempotencyKey;
-  }
   let body: string | undefined;
+  const baseHeaders: Record<string, string> = {};
+  if (options.idempotencyKey) {
+    baseHeaders['Idempotency-Key'] = options.idempotencyKey;
+  }
   if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
+    baseHeaders['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
 
-  const res = await fetch(path, { method, headers, body });
+  const sendWithToken = async (forceRefresh: boolean) => {
+    const token = await getFreshIdToken(forceRefresh);
+    return fetch(path, {
+      method,
+      headers: {
+        ...baseHeaders,
+        Authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+  };
+
+  let res = await sendWithToken(false);
+  if (res.status === 401 && auth.currentUser) {
+    res = await sendWithToken(true);
+  }
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {

@@ -20,7 +20,7 @@ service cloud.firestore {
     }
 
     function isCompanyMember(companyId) {
-      return isSignedIn()
+      return isVerifiedEmail()
         && isValidId(companyId)
         && exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
     }

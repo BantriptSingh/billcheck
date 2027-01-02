@@ -55,9 +55,9 @@ export function getAdminApp(): App {
     );
   }
 
-  let parsed: ServiceAccount;
+  let parsed: ServiceAccount & Record<string, unknown>;
   try {
-    parsed = JSON.parse(serviceAccountJson) as ServiceAccount;
+    parsed = JSON.parse(serviceAccountJson) as ServiceAccount & Record<string, unknown>;
   } catch {
     throw new MissingServerSecretError(
       'FIREBASE_SERVICE_ACCOUNT_JSON',
@@ -72,8 +72,17 @@ export function getAdminApp(): App {
     );
   }
 
+  if (typeof parsed.private_key === 'string' && parsed.private_key.includes('\\n')) {
+    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+  }
+  if (typeof parsed.privateKey === 'string' && parsed.privateKey.includes('\\n')) {
+    parsed.privateKey = parsed.privateKey.replace(/\\n/g, '\n');
+  }
+
+  const projectId = String(parsed.project_id || parsed.projectId || '').trim();
   cachedApp = initializeApp({
     credential: cert(parsed),
+    ...(projectId ? { projectId } : {}),
   });
   return cachedApp;
 }

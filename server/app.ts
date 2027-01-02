@@ -385,7 +385,27 @@ function handleRouteError(res: Response, err: unknown, fallbackMessage: string):
   res.status(500).json({ error: fallbackMessage });
 }
 
-export function createApiApp(): Express {
+export interface ApiAppDeps {
+  getDb?: () => Firestore;
+  verifyUser?: (authHeader: string | undefined) => Promise<VerifiedUser>;
+  checkCoreSecrets?: () => void;
+  getMissingSecrets?: () => string[];
+  hasGeminiKey?: () => boolean;
+  extractBinary?: (buffer: Buffer, mimeType: string) => Promise<ExtractedInvoiceV2>;
+  extractText?: (documentText: string, fileKindLabel: string) => Promise<ExtractedInvoiceV2>;
+  hashBankAccount?: (rawAccount: string) => { last4: string; hmac: string };
+}
+
+export function createApiApp(deps: ApiAppDeps = {}): Express {
+  const resolveDb = deps.getDb ?? getAdminDb;
+  const resolveVerifyUser = deps.verifyUser ?? verifyBearerUser;
+  const resolveCheckSecrets = deps.checkCoreSecrets ?? assertCoreSecretsConfigured;
+  const resolveMissingSecrets = deps.getMissingSecrets ?? getMissingServerSecrets;
+  const resolveHasGeminiKey = deps.hasGeminiKey ?? (() => Boolean(process.env.GEMINI_API_KEY?.trim()));
+  const resolveExtractBinary = deps.extractBinary ?? extractInvoiceWithGemini;
+  const resolveExtractText = deps.extractText ?? extractInvoiceFromTextWithGemini;
+  const resolveHashBank = deps.hashBankAccount ?? hmacBankAccount;
+
   const app = express();
   app.disable('x-powered-by');
   // 3 MB binary file becomes ~4 MB in base64 + compact preview (~0.7 MB) -> 6 MB JSON limit
@@ -399,7 +419,7 @@ export function createApiApp(): Express {
 
   // Health endpoint (never crashes when secrets are unset; reports missing secrets clearly)
   app.get('/api/health', (_req: Request, res: Response) => {
-    const missingSecrets = getMissingServerSecrets();
+    const missingSecrets = resolveMissingSecrets();
     res.json({
       ok: true,
       configured: missingSecrets.length === 0,
@@ -409,8 +429,8 @@ export function createApiApp(): Express {
 
   const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
     try {
-      assertCoreSecretsConfigured();
-      req.user = await verifyBearerUser(req.headers.authorization);
+      resolveCheckSecrets();
+      req.user = await resolveVerifyUser(req.headers.authorization);
       next();
     } catch (err) {
       handleRouteError(res, err, 'Authentication failed.');
@@ -422,7 +442,7 @@ export function createApiApp(): Express {
   app.get('/api/me', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const userSnap = await db.collection('users').doc(user.uid).get();
       const userData = userSnap.exists ? (userSnap.data() as Record<string, unknown>) : null;
       const companyId = String(userData?.companyId || '');
@@ -509,7 +529,7 @@ export function createApiApp(): Express {
   app.post('/api/companies', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const cleanName = String(body.name || '').trim().slice(0, 140);
       if (cleanName.length < 2) {
@@ -619,7 +639,7 @@ export function createApiApp(): Express {
   app.post('/api/invites', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
       const cleanEmail = String(body.email || '').trim().toLowerCase().slice(0, 254);
@@ -701,7 +721,7 @@ export function createApiApp(): Express {
   app.post('/api/invites/:id/accept', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const inviteId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const theme = body.theme === 'genz' ? 'genz' : 'clear';
@@ -778,7 +798,7 @@ export function createApiApp(): Express {
   app.post('/api/invites/:id/revoke', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const inviteId = req.params.id;
       const companyId = String((req.body as Record<string, unknown>)?.companyId || '');
       if (!isValidId(inviteId) || !isValidId(companyId)) {
@@ -816,7 +836,7 @@ export function createApiApp(): Express {
     async (req: AuthedRequest, res: Response) => {
       try {
         const user = req.user!;
-        const db = getAdminDb();
+        const db = resolveDb();
         const { companyId, memberUid } = req.params;
         const nextRole = String((req.body as Record<string, unknown>)?.role || '') as MemberRole;
         if (!isValidId(companyId) || !isValidId(memberUid)) {
@@ -870,7 +890,7 @@ export function createApiApp(): Express {
     async (req: AuthedRequest, res: Response) => {
       try {
         const user = req.user!;
-        const db = getAdminDb();
+        const db = resolveDb();
         const { companyId, memberUid } = req.params;
         if (!isValidId(companyId) || !isValidId(memberUid)) {
           throw new HttpGuardError(400, 'Invalid company or member ID.');
@@ -913,7 +933,7 @@ export function createApiApp(): Express {
   app.patch('/api/companies/:companyId/settings', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const { companyId } = req.params;
       if (!isValidId(companyId)) throw new HttpGuardError(400, 'Invalid company ID.');
       const patch = (req.body || {}) as Record<string, unknown>;
@@ -971,7 +991,7 @@ export function createApiApp(): Express {
   app.get('/api/companies/:companyId/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const { companyId } = req.params;
       if (!isValidId(companyId)) throw new HttpGuardError(400, 'Invalid company ID.');
       await getMemberRole(db, companyId, user.uid);
@@ -1036,7 +1056,7 @@ export function createApiApp(): Express {
     let createdCompanyId = '';
 
     try {
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
       const fileBase64 = String(body.fileBase64 || '');
@@ -1050,7 +1070,7 @@ export function createApiApp(): Express {
       if (!isValidId(companyId)) throw new HttpGuardError(400, 'Invalid company ID.');
       if (!fileBase64) throw new FileValidationError(400, 'No invoice file was received.');
 
-      if (!process.env.GEMINI_API_KEY?.trim()) {
+      if (!resolveHasGeminiKey()) {
         throw new Error('GEMINI_API_KEY_MISSING');
       }
 
@@ -1259,11 +1279,11 @@ export function createApiApp(): Express {
       // 2. Call Gemini extraction (binary PDF/photo OR parsed text from .xlsx/.csv/.docx)
       const extracted =
         validated.kind === 'text'
-          ? await extractInvoiceFromTextWithGemini(
+          ? await resolveExtractText(
               validated.extractedText || '',
               validated.fileKindLabel || 'document'
             )
-          : await extractInvoiceWithGemini(buffer, validated.mimeType);
+          : await resolveExtractBinary(buffer, validated.mimeType);
 
       if (!extracted.readable) {
         const failSteps: CheckingStepRecord[] = [
@@ -1295,7 +1315,7 @@ export function createApiApp(): Express {
       }
 
       // 3. Server-side bank HMAC, indexed duplicate query, and deterministic checks
-      const { last4: bankAccountLast4, hmac: bankAccountHmac } = hmacBankAccount(
+      const { last4: bankAccountLast4, hmac: bankAccountHmac } = resolveHashBank(
         extracted.bankAccountNumber
       );
       const normInvNum = normalizeInvoiceNumber(extracted.invoiceNumber);
@@ -1368,10 +1388,10 @@ export function createApiApp(): Express {
           supplierGstin: cleanGstin.slice(0, 15),
           invoiceNumber: extracted.invoiceNumber.slice(0, 80),
           normalizedInvoiceNumber: normInvNum.slice(0, 80),
-          financialYear: getFinancialYear(extracted.invoiceDate).slice(0, 16),
+          financialYear: getFinancialYear(normalizeDateIso(extracted.invoiceDate)).slice(0, 16),
           poNumber: extracted.poNumber.slice(0, 64),
           linkedOrderId: result.linkedOrderId || '',
-          invoiceDate: extracted.invoiceDate.slice(0, 10),
+          invoiceDate: normalizeDateIso(extracted.invoiceDate).slice(0, 10),
           dueDate: normalizeDateIso(extracted.dueDate || '').slice(0, 10),
           currencySymbol: (extracted.currencySymbol || '₹').slice(0, 8),
           placeOfSupplyStateCode: extracted.placeOfSupplyStateCode.slice(0, 2),
@@ -1414,7 +1434,7 @@ export function createApiApp(): Express {
       // Only modify the invoice created by THIS same request
       if (createdInvoiceId && createdCompanyId) {
         try {
-          const db = getAdminDb();
+          const db = resolveDb();
           await db.runTransaction(async (tx) => {
             tx.update(
               db
@@ -1453,7 +1473,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/edit', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -1617,7 +1637,7 @@ export function createApiApp(): Express {
   const handleLinkOrderOrRecheck = async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -1725,7 +1745,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/confirm-item-match', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -1839,7 +1859,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/confirm-bank', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2010,7 +2030,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/approve', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2259,7 +2279,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/send-back', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2312,7 +2332,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/archive', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const companyId = String((req.body as Record<string, unknown>)?.companyId || '');
       if (!isValidId(invoiceId) || !isValidId(companyId)) {
@@ -2352,7 +2372,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/mark-paid', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2423,7 +2443,7 @@ export function createApiApp(): Express {
   app.post('/api/invoices/:id/due-date', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const invoiceId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2474,7 +2494,7 @@ export function createApiApp(): Express {
   app.post('/api/orders', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
       const poNumber = String(body.poNumber || '').trim().slice(0, 64);
@@ -2646,7 +2666,7 @@ export function createApiApp(): Express {
   app.post('/api/orders/:id/deliveries', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const orderId = req.params.id;
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
@@ -2750,7 +2770,7 @@ export function createApiApp(): Express {
   app.post('/api/suppliers/contact', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
       const supplierId = body.supplierId ? String(body.supplierId) : '';
@@ -2835,7 +2855,7 @@ export function createApiApp(): Express {
   app.post('/api/suppliers/merge', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const db = getAdminDb();
+      const db = resolveDb();
       const body = (req.body || {}) as Record<string, unknown>;
       const companyId = String(body.companyId || '');
       const primaryId = String(body.primaryId || '');
@@ -2882,9 +2902,20 @@ export function createApiApp(): Express {
 
       const invoiceIdsToRelink = new Set<string>();
       for (const s of invSnaps) {
-        for (const d of s.docs) invoiceIdsToRelink.add(d.id);
+        for (const d of s.docs) {
+          if (d.data()?.supplierId !== primaryId) {
+            invoiceIdsToRelink.add(d.id);
+          }
+        }
       }
-      const orderIdsToRelink = ordSnap.docs.map((d) => d.id);
+      const orderIdsToRelink = ordSnap.docs
+        .filter((d) => d.data()?.supplierId !== primaryId)
+        .map((d) => d.id);
+
+      // Guard against Firestore's 500-write transaction limit
+      const maxRelinks = 450;
+      const invoiceRelinkList = Array.from(invoiceIdsToRelink).slice(0, maxRelinks);
+      const orderRelinkList = orderIdsToRelink.slice(0, Math.max(0, maxRelinks - invoiceRelinkList.length));
 
       const merged = await db.runTransaction(async (tx) => {
         const callerRole = await getMemberRoleInTx(tx, db, companyId, user.uid);
@@ -2922,13 +2953,13 @@ export function createApiApp(): Express {
         tx.update(primaryRef, primaryPatch);
         tx.update(dupRef, { mergedIntoSupplierId: primaryId, updatedAt: nowIso });
 
-        for (const invId of invoiceIdsToRelink) {
+        for (const invId of invoiceRelinkList) {
           tx.update(coRef.collection('invoices').doc(invId), {
             supplierId: primaryId,
             updatedAt: nowIso,
           });
         }
-        for (const ordId of orderIdsToRelink) {
+        for (const ordId of orderRelinkList) {
           tx.update(coRef.collection('orders').doc(ordId), {
             supplierId: primaryId,
             updatedAt: nowIso,
